@@ -16,16 +16,16 @@ const ws = {
 
 // ------------------------------------------------------------------ form builder
 function field(f, val) {
-  let input;
-  if (f.type === 'select') input = el('select', { name: f.k }, f.options.map(([v, l]) => el('option', { value: v, selected: String(val) === String(v) }, l)));
-  else if (f.type === 'checks') input = el('div', { class: 'pfchecks' }, f.options.map(([v, l]) => el('label', {}, el('input', { type: 'checkbox', name: f.k, value: v, checked: (val || []).includes(v) }), ' ' + l)));
+  let input; const id = 'f-' + f.k;
+  if (f.type === 'select') input = el('select', { name: f.k, id }, f.options.map(([v, l]) => el('option', { value: v, selected: String(val) === String(v) }, l)));
+  else if (f.type === 'checks') input = el('div', { class: 'pfchecks', role: 'group', 'aria-label': f.label }, f.options.map(([v, l]) => el('label', {}, el('input', { type: 'checkbox', name: f.k, value: v, checked: (val || []).includes(v) }), ' ' + l)));
   else if (f.type === 'check') input = el('label', {}, el('input', { type: 'checkbox', name: f.k, checked: !!val }), ' ' + (f.text || ''));
   else if (f.type === 'net') {
     const [a, m] = String(val || '').split('/');
-    input = el('div', { class: 'row' }, el('input', { type: 'text', name: f.k + '__a', value: a || '', placeholder: '10.0.0.0', spellcheck: 'false' }),
-      el('span', {}, '/'), el('select', { name: f.k + '__m', style: 'flex:0 0 80px' }, [32, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 16, 8].map(n => el('option', { value: n, selected: String(m || 24) === String(n) }, String(n)))));
-  } else input = el('input', { type: f.type || 'text', name: f.k, value: val == null ? '' : val, placeholder: f.ph || '', spellcheck: 'false', autocomplete: 'off' });
-  return el('div', { class: 'pfrow' + (f.hide ? ' hidden' : ''), 'data-k': f.k }, el('label', {}, f.label), el('div', {}, input, f.help ? el('div', { class: 'fine' }, f.help) : null, f.extra ? f.extra() : null));
+    input = el('div', { class: 'row' }, el('input', { type: 'text', name: f.k + '__a', id, value: a || '', placeholder: '10.0.0.0', spellcheck: 'false' }),
+      el('span', {}, '/'), el('select', { name: f.k + '__m', 'aria-label': f.label + ' mask', style: 'flex:0 0 80px' }, [32, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 16, 8].map(n => el('option', { value: n, selected: String(m || 24) === String(n) }, String(n)))));
+  } else input = el('input', { type: f.type || 'text', name: f.k, id, value: val == null ? '' : val, placeholder: f.ph || '', spellcheck: 'false', autocomplete: 'off' });
+  return el('div', { class: 'pfrow' + (f.hide ? ' hidden' : ''), 'data-k': f.k }, el('label', f.type === 'checks' || f.type === 'check' ? {} : { for: id }, f.label), el('div', {}, input, f.help ? el('div', { class: 'fine' }, f.help) : null, f.extra ? f.extra() : null));
 }
 function readForm(form, fields) {
   const o = {};
