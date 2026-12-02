@@ -14,14 +14,26 @@ export const ATTESTATION = [
   'If my link is used by someone else or from an unexplained device or network, it is automatically flagged, I must give a written justification, and my lab may receive no credit.'
 ];
 
-export async function api(body, { timeoutMs = 60000 } = {}) {
+export async function api(body, opts = {}) {
+  // One automatic retry: the service occasionally drops a request between Google's redirect hops.
+  try { return await apiOnce(body, opts); }
+  catch (e) {
+    if (!e.network) throw e;
+    await new Promise(r => setTimeout(r, 1500));
+    return apiOnce(body, opts);
+  }
+}
+
+async function apiOnce(body, { timeoutMs = 60000 } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   let res;
   try {
     res = await fetch(BACKEND, { method: 'POST', body: JSON.stringify(body), signal: ctl.signal, redirect: 'follow' });
   } catch (e) {
-    throw new Error(e.name === 'AbortError' ? 'The lab service took too long to answer. Try again.' : 'Could not reach the lab service. Check your connection and try again.');
+    const err = new Error(e.name === 'AbortError' ? 'The lab service took too long to answer. Try again.' : 'Could not reach the lab service. Check your connection and try again.');
+    err.network = e.name !== 'AbortError';
+    throw err;
   } finally { clearTimeout(timer); }
   let data;
   try { data = await res.json(); } catch { throw new Error('The lab service sent an unexpected reply. Try again in a minute.'); }
