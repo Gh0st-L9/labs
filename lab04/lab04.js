@@ -96,7 +96,7 @@ async function nmap(args, io) {
     if (o.sn) continue;
     const open = h.ports.filter(p => !ps || ps === 'all' || ps.has(p[0]));
     if (!open.length) { io.out('All scanned ports on ' + h.ip + ' are in ignored states.\n\n'); continue; }
-    io.out('Not shown: ' + (ps && ps !== 'all' ? ps.size - open.length : 1000 - open.length) + ' closed tcp ports (reset)\nPORT      STATE SERVICE' + (o.sV ? '        VERSION' : '') + '\n');
+    io.out('Not shown: ' + ((ps === 'all' ? 65535 : ps ? ps.size : 1000) - open.length) + ' closed tcp ports (reset)\nPORT      STATE SERVICE' + (o.sV ? '        VERSION' : '') + '\n');
     for (const p of open) io.out((p[0] + '/' + p[1]).padEnd(10) + 'open  ' + (o.sV ? p[2].padEnd(15) + p[3] : p[2]) + '\n');
     if (o.O) io.out('OS details: ' + h.os + '\nNetwork Distance: 1 hop\n');
     io.out('\n');
