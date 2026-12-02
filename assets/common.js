@@ -89,9 +89,19 @@ export async function publicIp() {
   return '';
 }
 
+// The personal token arrives as ?t= (Canvas keeps query strings when it turns a comment URL into a
+// link, but drops #fragments) or as #t= (older links). It is then removed from the address bar so it
+// does not show in screenshots, and kept in sessionStorage so a reload of the same tab still works.
 export function readToken() {
-  const m = /[#&]t=([0-9a-z]+\.[A-Za-z0-9_-]{22})/.exec(location.hash);
-  return m ? m[1] : '';
+  const re = /[?#&]t=([0-9a-z]+\.[A-Za-z0-9_-]{22})/;
+  const m = re.exec(location.search) || re.exec(location.hash);
+  const k = 'isc-token:' + location.pathname;
+  if (m) {
+    try { sessionStorage.setItem(k, m[1]); } catch { /* storage off: reload needs the link again */ }
+    try { history.replaceState(null, '', location.pathname); } catch { /* keep the URL as is */ }
+    return m[1];
+  }
+  try { return sessionStorage.getItem(k) || ''; } catch { return ''; }
 }
 
 export function el(tag, attrs = {}, ...kids) {
