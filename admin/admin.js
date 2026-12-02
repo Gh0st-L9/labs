@@ -51,7 +51,7 @@ async function detail(s) {
   box.replaceChildren(
     el('h2', {}, s.name + ' | ' + s.login),
     el('p', {}, 'Completion code: ', el('b', { class: 'mono' }, s.completionCode || 'not issued'), ' | check-in: ', s.checkinAt ? fmt(s.checkinAt) : 'not yet',
-      ' | sessions: ', String(s.sessions), ' | key: ', el('span', { class: 'mono' }, s.keyFingerprint || 'none')),
+      ' | sessions: ', String(s.sessions), (s.keyFingerprint ? ' | key: ' : ''), s.keyFingerprint ? el('span', { class: 'mono' }, s.keyFingerprint) : ''),
     s.flags.length ? el('div', { class: 'flags' }, s.flags.map(f => el('div', { class: 'flag ' + f.severity }, el('b', {}, f.type.replace(/_/g, ' ') + ': '), f.text + (f.at ? ' (' + fmt(f.at) + ')' : '')))) : el('p', {}, 'No flags.'),
     el('h3', {}, 'Sessions'),
     el('div', { class: 'timeline' }, t.sessions.map(x => el('div', {}, el('time', {}, fmt(x.at)), el('span', {}, 'device ' + x.dev), el('span', {}, x.utsa ? 'UTSA' : ''), el('span', {}, x.browser + ' | ' + x.net)))),

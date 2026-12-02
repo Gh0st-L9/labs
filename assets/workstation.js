@@ -29,7 +29,7 @@ export function makeWorkstation(opts = {}) {
       return root;
     },
     update(S) { if (S.data) D = S.data; },
-    reveal(key) { revealed[key] = Date.now(); persist(); draw(); },
+    reveal(key) { revealed[key] = Date.now(); persist(); if (tab !== 'browser') draw(); },
     isRevealed: key => !!revealed[key],
     addFile(name, text) { extraFiles[name] = text; persist(); },
     files: () => Object.assign({}, D.files || {}, extraFiles),

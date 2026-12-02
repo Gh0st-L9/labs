@@ -115,3 +115,32 @@ pre.source { margin: 0; padding: 12px; overflow: auto; font: 12px/1.5 var(--mono
 .termwrap2 { display: grid; min-height: 0; padding: 8px; }
 .termwrap2 .term { height: 100%; }
 @media (max-width: 700px) { .mail { grid-template-columns: 1fr; } .mlist { max-height: 200px; border-right: 0; border-bottom: 1px solid var(--line); } }
+.fwgui { overflow: auto; min-height: 0; }
+.fwbar { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--soft); }
+.fwapply { margin: 10px 12px; padding: 10px 12px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; font-size: 13px; }
+.fwgui table td, .fwgui table th { padding: 6px 8px; }
+.sev { font: 600 11px var(--mono); padding: 2px 7px; border-radius: 999px; }
+.sev.critical { background: #7b1fa2; color: #fff; } .sev.high { background: var(--bad); color: #fff; } .sev.medium { background: #e0a106; color: #1a1a1a; } .sev.low { background: #3c8d40; color: #fff; } .sev.info { background: var(--soft); color: var(--muted); }
+/* Lab 01 firewall GUI simulator */
+.pf { grid-template-rows: auto 1fr; }
+.pfnav { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; background: #212a36; padding: 6px 8px; }
+.pfnav > b { color: #fff; font: 700 16px var(--sans); margin-right: 10px; } .pfnav > b span { color: #e0732b; }
+.pfnav button { all: unset; cursor: pointer; color: #cfd8e3; font: 13px var(--sans); padding: 6px 10px; border-radius: 6px; }
+.pfnav button.on, .pfnav button:hover { background: #33404f; color: #fff; }
+.pfnav button:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+.pfbody { overflow: auto; padding: 12px 14px; display: grid; gap: 10px; align-content: start; min-height: 0; }
+.pfbody h2, .pfbody h3 { margin: 4px 0; font-size: 16px; }
+.pftabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+.pftabs button { all: unset; cursor: pointer; padding: 6px 12px; font: 600 13px var(--sans); color: var(--muted); border-bottom: 2px solid transparent; }
+.pftabs button.on { color: var(--ink); border-color: var(--accent); }
+.pfnote { background: var(--ok-bg); color: var(--ok); padding: 8px 12px; border-radius: 8px; font-size: 13px; }
+.pfform { display: grid; gap: 8px; }
+.pfrow { display: grid; grid-template-columns: minmax(130px, 2fr) minmax(0, 5fr); gap: 10px; align-items: start; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.pfrow.hidden { display: none; }
+.pfrow > label { font: 600 13px var(--sans); padding-top: 6px; }
+.pfrow input[type=text], .pfrow input[type=number], .pfrow input:not([type]), .pfrow select { width: 100%; font: 13px var(--mono); padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+.pfrow .row input[type=text] { width: auto; }
+.pfchecks { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; padding-top: 5px; }
+.pfp1 { border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: grid; gap: 8px; }
+.pfwo th { width: 45%; font-size: 13px; text-transform: none; letter-spacing: 0; color: var(--ink); }
+@media (max-width: 700px) { .pfrow { grid-template-columns: 1fr; } }
