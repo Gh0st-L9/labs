@@ -204,6 +204,7 @@ function stepBody(s, locked) {
   } else {
     const names = Object.keys(FS.files).sort();
     const sel = el('select', { 'aria-label': 'File to submit' }, el('option', { value: '' }, 'Choose a file from your terminal'), names.map(n => el('option', { value: n, selected: n === s.file }, n)));
+    sel.dataset.want = s.file || '';
     const ta = el('textarea', { placeholder: 'or paste the -----BEGIN PGP ... block here', spellcheck: 'false', 'aria-label': 'Paste instead' });
     ans.append(el('label', { class: 'fine' }, 'File'), sel, ta);
     let pass = null;
@@ -326,7 +327,15 @@ function complete() {
   if (hits.length === 1) inputEl.value = v.slice(0, v.length - part.length) + hits[0];
   else if (hits.length > 1) out(hits.join('  ') + '\n', 'dim');
 }
-function updateFileList() { const f = document.getElementById('filelist'); if (f) f.textContent = Object.keys(FS.files).sort().join('  '); }
+function updateFileList() {
+  const f = document.getElementById('filelist'); if (f) f.textContent = Object.keys(FS.files).sort().join('  ');
+  // Keep open file pickers in step with the terminal (files appear after the step was opened).
+  for (const sel of document.querySelectorAll('.ans select')) {
+    const keep = sel.value, names = Object.keys(FS.files).sort();
+    sel.replaceChildren(el('option', { value: '' }, 'Choose a file from your terminal'), ...names.map(n => el('option', { value: n }, n)));
+    sel.value = keep && FS.files[keep] ? keep : (FS.files[sel.dataset.want] ? sel.dataset.want : '');
+  }
+}
 
 function tokenize(line) {
   const toks = []; let cur = null, i = 0;
