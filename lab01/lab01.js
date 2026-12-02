@@ -1,313 +1,695 @@
-// Lab 01: Configuring a Virtual Private Network Server.
-// A pfSense-style web GUI simulator: Cert Manager, IPsec (Phase 1 and 2), firewall rules and OpenVPN.
-// Each checkpoint sends the whole configuration; the lab service checks it against your work order.
-import { runLab, el } from '../assets/labkit.js';
+// Lab 01: Applying Encryption and Hashing Algorithms.
+// A simulated Linux terminal with real cryptography: hashes come from WebCrypto (MD5 from md5.js),
+// keys and messages from OpenPGP.js. Every answer is checked by the lab service, never here.
+import { api, deviceSignals, publicIp, readToken, el, attestationForm, trackingBanner } from '../assets/common.js';
+import { md5Hex } from '../assets/md5.js';
 
-let ctx = null, W = null, C = null, root = null, page = 'dash', tab = '', editing = null, notice = '';
-const uid = p => p + Math.random().toString(36).slice(2, 8);
-const blank = () => ({ cas: [], certs: [], p1: [], p2: [], ovpn: [], rules: { WAN: [], IPsec: [], OpenVPN: [] } });
-const save = () => ctx.save('cfg', C);
+const LAB = '01';
+const app = document.getElementById('app');
+const token = readToken();
+let S = null, sid = '', device = null, ip = '', FS = null, openStep = null;
+let pending = [];          // command lines not yet sent to the service
+let lastSent = Date.now();
 
-const ws = {
-  async init(c) { ctx = c; W = c.S.data.workOrder; C = c.load('cfg') || blank(); },
-  element() { root = el('div', { class: 'ws card pf' }); draw(); return root; },
-  answer: () => JSON.stringify(C)
+let P = null;
+async function pgp() {
+  if (!P) {
+    P = await import('../assets/vendor/openpgp.min.mjs');
+    P.config.aeadProtect = false;
+  }
+  return P;
+}
+
+// ------------------------------------------------------------------------------------- startup
+document.getElementById('banner').append(trackingBanner());
+boot().catch(e => fatal(e.message));
+
+function fatal(msg) {
+  app.replaceChildren(el('section', { class: 'card attest' }, el('h1', {}, 'This lab cannot open'), el('p', {}, msg),
+    el('p', { class: 'fine' }, 'Use the personal link in the comment on your own Lab 01 assignment in Canvas. If it still fails, message your instructor in Canvas.')));
+}
+
+async function boot() {
+  if (!token) return fatal('This page needs your personal lab link.');
+  const ipP = publicIp();
+  device = await deviceSignals();
+  const info = await api({ action: 'open', lab: LAB, t: token, device });
+  document.getElementById('who').textContent = info.login;
+  const { start, err } = await attestationForm(app, info);
+  ip = await ipP;
+  try {
+    S = await api({ action: 'attest', lab: LAB, t: token, device, ip, attest: [true, true, true, true] });
+  } catch (e) {
+    err.textContent = e.message; start.disabled = false; start.textContent = 'Start the lab'; return;
+  }
+  sid = S.sid;
+  await loadFS();
+  render();
+  setInterval(heartbeat, 60000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') heartbeat(true); });
+}
+
+async function heartbeat(force) {
+  if (!sid) return;
+  if (document.visibilityState !== 'visible' && !force) return;
+  if (!pending.length && !force && Date.now() - lastSent < 120000) return;
+  const cmds = pending.splice(0);
+  lastSent = Date.now();
+  try { await api({ action: 'beat', lab: LAB, t: token, sid, cmds }, { timeoutMs: 30000 }); }
+  catch { pending.unshift(...cmds); }
+}
+
+// ------------------------------------------------------------------------------------- files
+const storeKey = () => 'isc-lab01:' + token;
+const enc = s => new TextEncoder().encode(s);
+const dec = b => new TextDecoder().decode(b);
+const b64 = b => btoa(String.fromCharCode(...b));
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+
+async function originals() {
+  const instructor = await (await fetch('instructor.asc', { cache: 'no-store' })).text();
+  return {
+    'hashlab.txt': S.files.hashlab, 'send.txt': S.files.send, 'secret.txt': S.files.secret, 'instructor.asc': instructor
+  };
+}
+async function loadFS() {
+  try { FS = JSON.parse(localStorage.getItem(storeKey()) || 'null'); } catch { FS = null; }
+  if (!FS || !FS.files) {
+    FS = { files: {}, keys: { secret: null, pub: null, imported: [] }, history: [] };
+    const o = await originals();
+    for (const [n, t] of Object.entries(o)) FS.files[n] = { t };
+  }
+  syncReply();
+  saveFS();
+}
+function syncReply() {
+  if (S.reply && (!FS.files['from-instructor.asc'] || FS.files['from-instructor.asc'].t !== S.reply)) {
+    FS.files['from-instructor.asc'] = { t: S.reply, m: Date.now() };
+    return true;
+  }
+  return false;
+}
+function saveFS() { try { localStorage.setItem(storeKey(), JSON.stringify(FS)); } catch { /* storage full or blocked */ } }
+function fileBytes(name) {
+  const f = FS.files[name];
+  if (!f) return null;
+  return f.b != null ? unb64(f.b) : enc(f.t);
+}
+function writeFile(name, data, append) {
+  if (data instanceof Uint8Array) { FS.files[name] = { b: b64(data), m: Date.now() }; return; }
+  const prev = append && FS.files[name] ? (FS.files[name].t ?? dec(unb64(FS.files[name].b))) : '';
+  FS.files[name] = { t: prev + data, m: Date.now() };
+}
+const isText = name => FS.files[name] && FS.files[name].t != null;
+
+// ------------------------------------------------------------------------------------- steps
+const L = () => S.login;
+const STEPS = [
+  { id: 'C1', sec: 1, title: 'MD5 hash of hashlab.txt', kind: 'hex',
+    text: () => [`Your home folder holds **hashlab.txt**, a file made for you alone. Read it with \`cat hashlab.txt\`, then compute its MD5 hash with \`md5sum hashlab.txt\`.`,
+      `Paste the 32-character hash below. Take a screenshot of the terminal for your report.`] },
+  { id: 'C2', sec: 1, title: 'SHA-1 hash of hashlab.txt', kind: 'hex',
+    text: () => [`Compute the SHA-1 hash of the same file: \`sha1sum hashlab.txt\`. SHA-1 produces 160 bits (40 hex characters).`] },
+  { id: 'C3', sec: 1, title: 'SHA-256 hash of hashlab.txt', kind: 'hex',
+    text: () => [`Compute the SHA-256 hash: \`sha256sum hashlab.txt\`. Save it to a checksum file too: \`sha256sum hashlab.txt > hashlab.sha256\`.`,
+      `Compare the lengths: MD5 is 128 bits, SHA-1 is 160 bits, SHA-256 is 256 bits.`] },
+  { id: 'C4', sec: 1, title: 'Change the file and hash it again', kind: 'hex',
+    text: () => [`Add one line to the file: \`echo "${S.files.appendLine}" >> hashlab.txt\`. Check it with \`cat hashlab.txt\`.`,
+      `Now verify the saved checksum with \`sha256sum -c hashlab.sha256\` (it should report FAILED), then run \`sha256sum hashlab.txt\` and paste the new hash. Notice how little of it matches the old one.`,
+      `Made a mistake? \`restore hashlab.txt\` puts the original file back.`] },
+  { id: 'C5', sec: 1, title: 'Generate your GnuPG key pair', kind: 'file', file: 'mykey.asc',
+    text: () => [`Create your key pair: \`gpg --full-generate-key\`. Choose **(1) RSA and RSA**, keysize **3072**, no expiration, then your real name and the email **${L()}@my.utsa.edu**. Pick a passphrase you will remember for this lab (not a real password).`,
+      `List your keys with \`gpg --list-keys\`, then export your public key: \`gpg --export --armor ${L()}@my.utsa.edu > mykey.asc\`.`,
+      `Submit mykey.asc. This sends your public key to the instructor, who will reply with a message only your private key can open.`] },
+  { id: 'K', sec: 1.5, title: 'Check-in code', kind: 'checkin',
+    text: () => [`Open your Lab 01 assignment in Canvas and find the comment that holds your lab link. Enter the check-in code from that comment.`] },
+  { id: 'C6', sec: 2, title: 'Encrypt a file for the instructor', kind: 'file', file: 'send.txt.asc',
+    text: () => [`Import the instructor's public key: \`gpg --import instructor.asc\`. Check it with \`gpg --fingerprint instructor@lab.invalid\` and compare to the published fingerprint:`,
+      { code: (S.instructorFingerprint || '').replace(/(.{4})/g, '$1 ').trim() },
+      `Encrypt send.txt so only the instructor can read it: \`gpg --encrypt --armor -r instructor@lab.invalid send.txt\`. GnuPG warns that the key is not certified; answer y. This creates send.txt.asc. Submit it.`] },
+  { id: 'C7', sec: 2, title: 'Decrypt the instructor\'s reply', kind: 'text', placeholder: 'word-word-1234',
+    text: () => [S.reply ? `The instructor's reply is in **from-instructor.asc**, encrypted to your public key. Decrypt it: \`gpg --decrypt from-instructor.asc\` and enter your key passphrase.`
+      : `This unlocks after checkpoint 5: the instructor replies to the public key you submit.`,
+    `Type the secret phrase from the decrypted message.`] },
+  { id: 'C8', sec: 2, title: 'Symmetric encryption with AES-256', kind: 'filepass', file: 'secret.txt.asc',
+    text: () => [`Encrypt secret.txt with a passphrase only (no keys) using AES-256: \`gpg --symmetric --cipher-algo AES256 --armor secret.txt\`. Then prove it opens: \`gpg --decrypt secret.txt.asc\`.`,
+      `Submit secret.txt.asc and the passphrase you chose. Use a throwaway passphrase: it is used once to check the file and is not saved.`] }
+];
+const SECTIONS = [
+  { n: 1, title: 'Section 1: Hashing and keys', pts: 50 },
+  { n: 1.5, title: 'Check-in', pts: 0 },
+  { n: 2, title: 'Section 2: Key exchange and symmetric encryption', pts: 30 }
+];
+
+function md(s) {
+  // `code` and **bold** only; everything else is text.
+  const out = []; const re = /`([^`]+)`|\*\*([^*]+)\*\*/g; let i = 0, m;
+  while ((m = re.exec(s))) { if (m.index > i) out.push(s.slice(i, m.index)); out.push(m[1] != null ? el('code', {}, m[1]) : el('b', {}, m[2])); i = re.lastIndex; }
+  if (i < s.length) out.push(s.slice(i));
+  return out;
+}
+const done = id => id === 'K' ? S.checkin : !!S.passed[id];
+
+// ------------------------------------------------------------------------------------- render
+let termEl = null, inputEl = null, promptEl = null;
+function render() {
+  const left = el('div', {});
+  if (S.completion) left.append(completionCard());
+  if (!openStep || done(openStep)) openStep = (STEPS.find(s => !done(s.id)) || {}).id || null;
+  for (const sec of SECTIONS) {
+    const steps = STEPS.filter(s => s.sec === sec.n);
+    const got = steps.filter(s => s.id !== 'K' && done(s.id)).length * 10;
+    left.append(el('div', { class: 'sechead' }, el('h2', {}, sec.title), sec.pts ? el('span', {}, got + ' of ' + sec.pts + ' points') : el('span', {}, S.checkin ? 'done' : 'required before Section 2')));
+    const list = el('div', { class: 'steps' });
+    steps.forEach(s => list.append(stepCard(s)));
+    left.append(list);
+  }
+  left.append(section3());
+  if (!termEl) buildTerminal();
+  const right = el('div', { class: 'termwrap' },
+    el('div', { class: 'termbar' }, el('span', {}, 'Terminal'), el('span', { class: 'files', id: 'filelist' }),
+      el('button', { class: 'btn ghost small', onclick: () => inputEl.focus() }, 'Focus terminal')),
+    termEl);
+  app.replaceChildren(el('div', { class: 'layout' }, left, right));
+  updateFileList();
+}
+
+function stepCard(s) {
+  const label = s.id === 'K' ? 'K' : String(s.id.slice(1));
+  const locked = s.sec === 2 && !S.checkin;
+  const isOpen = openStep === s.id;
+  const state = done(s.id) ? el('span', { class: 'pill ok' }, s.id === 'K' ? 'Done' : 'Verified')
+    : locked ? el('span', { class: 'pill lock' }, 'Needs check-in') : el('span', { class: 'pill idle' }, s.id === 'K' ? 'Required' : '10 pts');
+  const card = el('div', { class: 'step' + (done(s.id) ? ' done' : '') + (isOpen ? ' open' : '') });
+  card.append(el('button', { 'aria-expanded': String(isOpen), onclick: () => { openStep = isOpen ? '' : s.id; render(); } },
+    el('span', { class: 'num' }, label), el('span', {}, s.title), state));
+  if (isOpen) card.append(stepBody(s, locked));
+  return card;
+}
+
+function stepBody(s, locked) {
+  const body = el('div', { class: 'body' });
+  for (const t of s.text()) body.append(typeof t === 'string' ? el('p', {}, md(t)) : el('p', {}, el('code', {}, t.code)));
+  if (done(s.id) && s.id !== 'C5') { body.append(el('p', { class: 'result ok' }, 'Verified ' + when(S.passed[s.id] || ''))); return body; }
+  if (locked) { body.append(el('p', { class: 'result bad' }, 'Enter your check-in code first.')); return body; }
+  const res = el('div', { role: 'status' });
+  const ans = el('div', { class: 'ans' });
+  const btn = el('button', { class: 'btn' }, s.id === 'K' ? 'Check in' : 'Check answer');
+  let get;
+  if (s.kind === 'hex' || s.kind === 'text' || s.kind === 'checkin') {
+    const inp = el('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: s.placeholder || (s.kind === 'checkin' ? 'ABC-123' : 'paste the hash'), 'aria-label': s.title });
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') btn.click(); });
+    ans.append(el('div', { class: 'row' }, inp, btn));
+    get = () => ({ answer: inp.value });
+  } else {
+    const names = Object.keys(FS.files).sort();
+    const sel = el('select', { 'aria-label': 'File to submit' }, el('option', { value: '' }, 'Choose a file from your terminal'), names.map(n => el('option', { value: n, selected: n === s.file }, n)));
+    sel.dataset.want = s.file || '';
+    const ta = el('textarea', { placeholder: 'or paste the -----BEGIN PGP ... block here', spellcheck: 'false', 'aria-label': 'Paste instead' });
+    ans.append(el('label', { class: 'fine' }, 'File'), sel, ta);
+    let pass = null;
+    if (s.kind === 'filepass') { pass = el('input', { type: 'password', autocomplete: 'off', placeholder: 'the passphrase you used', 'aria-label': 'Passphrase' }); ans.append(pass); }
+    ans.append(el('div', { class: 'row' }, btn));
+    get = async () => {
+      const a = ta.value.trim() || (sel.value ? await asArmored(sel.value) : '');
+      return { answer: a, extra: pass ? pass.value : undefined };
+    };
+  }
+  btn.addEventListener('click', async () => {
+    btn.disabled = true; res.replaceChildren(el('p', { class: 'fine' }, 'Checking...'));
+    try {
+      const a = await get();
+      if (!a.answer) throw new Error(s.kind === 'hex' ? 'Paste the hash first.' : 'Choose or paste your answer first.');
+      const cmds = pending.splice(0);
+      let r;
+      try {
+        r = s.id === 'K' ? await api({ action: 'checkin', lab: LAB, t: token, sid, code: a.answer, cmds })
+          : await api({ action: 'check', lab: LAB, t: token, sid, step: s.id, answer: a.answer, extra: a.extra, cmds });
+      } catch (e) { pending.unshift(...cmds); throw e; }
+      if (s.id === 'K') { if (r.ok) S.checkin = true; }
+      else if (r.state) { S = Object.assign(S, r.state); }
+      if (r.extra && r.extra.reply) { S.reply = r.extra.reply; }
+      const newReply = syncReply(); saveFS();
+      if (newReply) out('\n[The instructor replied: from-instructor.asc is now in your home folder.]\n', 'dim');
+      if (r.ok) { openStep = null; render(); flash(s.id, r.msg); }
+      else res.replaceChildren(el('p', { class: 'result bad' }, r.msg));
+    } catch (e) {
+      res.replaceChildren(el('p', { class: 'result bad' }, e.message));
+    } finally { btn.disabled = false; }
+  });
+  body.append(ans, res);
+  return body;
+}
+function flash(id, msg) {
+  const card = [...document.querySelectorAll('.step')][STEPS.findIndex(s => s.id === id)];
+  if (card) card.after(el('p', { class: 'result ok', role: 'status' }, msg));
+}
+function when(iso) { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); }
+
+async function asArmored(name) {
+  if (isText(name)) return FS.files[name].t;
+  const bytes = fileBytes(name), p = await pgp();
+  try { return (await p.readKey({ binaryKey: bytes })).armor(); } catch { /* not a key */ }
+  try { return (await p.readMessage({ binaryMessage: bytes })).armor(); } catch { /* not a message */ }
+  throw new Error(name + ' is not a key or an encrypted message.');
+}
+
+function completionCard() {
+  return el('section', { class: 'card done-card' },
+    el('p', { class: 'kicker' }, 'Sections 1 and 2 complete'),
+    el('div', {}, 'Your completion code. Put it on the first page of your report:'),
+    el('div', { class: 'code' }, S.completion.code),
+    el('p', { class: 'fine' }, 'The code is signed for you alone. A code from anyone else fails verification and is flagged.'));
+}
+function section3() {
+  return el('section', { class: 'card report', style: 'margin-top:18px' },
+    el('div', { class: 'sechead' }, el('h2', {}, 'Section 3: Challenge and analysis (in your report)'), el('span', {}, '20 points')),
+    el('ol', {},
+      el('li', {}, el('b', {}, 'RSA and ECDSA. '), 'Research and compare RSA and ECDSA. Explain the hard math problem each relies on, compare key sizes for similar security (for example RSA 3072 and a 256-bit curve), and recommend one for a new system with your reasons.'),
+      el('li', {}, el('b', {}, 'Hashing and integrity. '), 'Explain why one added line produced a completely different SHA-256 hash. What does that let a defender prove, and why are MD5 and SHA-1 no longer trusted for it?'),
+      el('li', {}, el('b', {}, 'Symmetric and public key. '), 'Compare the AES-256 passphrase encryption in checkpoint 8 with the key exchange in checkpoints 5 to 7. Which one solves the key distribution problem, and how do real systems such as TLS or PGP combine the two?')),
+    el('p', { class: 'fine' }, 'Your PDF report needs: the completion code on page 1, terminal screenshots for each checkpoint in Sections 1 and 2, and your Section 3 answers. Disclose any AI tool use as the syllabus requires. Upload it to the Lab 02 assignment in Canvas.'));
+}
+
+// ------------------------------------------------------------------------------------- terminal
+let promptResolve = null, histIdx = -1;
+function buildTerminal() {
+  termEl = el('div', { class: 'term', role: 'log', 'aria-label': 'Lab terminal', onclick: e => { if (!window.getSelection().toString()) inputEl.focus(); } });
+  promptEl = el('span', { class: 'p' });
+  inputEl = el('input', { type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'Command line' });
+  termEl.append(el('span', { class: 'dim' }, 'ISC 3423 Lab 01 terminal. Type help to see the commands. Your files: ' + Object.keys(FS.files).join('  ') + '\n'),
+    el('div', { class: 'line' }, promptEl, inputEl));
+  setPrompt();
+  inputEl.addEventListener('keydown', onKey);
+}
+function setPrompt(q) { promptEl.textContent = q != null ? q : L() + '@lab01:~$ '; }
+function out(text, cls) {
+  const span = el('span', cls ? { class: cls } : {}, text);
+  termEl.insertBefore(span, termEl.lastChild);
+  termEl.scrollTop = termEl.scrollHeight;
+}
+function ask(question, secret) {
+  return new Promise(res => {
+    promptResolve = res; setPrompt(question); inputEl.type = secret ? 'password' : 'text'; inputEl.value = ''; inputEl.focus();
+  });
+}
+let busy = false;
+async function onKey(e) {
+  if (e.key === 'Tab') { e.preventDefault(); complete(); return; }
+  if (!promptResolve && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    e.preventDefault();
+    const h = FS.history; if (!h.length) return;
+    histIdx = e.key === 'ArrowUp' ? (histIdx < 0 ? h.length - 1 : Math.max(0, histIdx - 1)) : (histIdx < 0 ? -1 : histIdx + 1);
+    if (histIdx >= h.length) histIdx = -1;
+    inputEl.value = histIdx < 0 ? '' : h[histIdx]; return;
+  }
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const v = inputEl.value; inputEl.value = '';
+  if (promptResolve) {
+    out(promptEl.textContent, 'p'); out((inputEl.type === 'password' ? '' : v) + '\n');
+    const r = promptResolve; promptResolve = null; inputEl.type = 'text'; setPrompt(''); r(v); return;
+  }
+  if (busy) return;
+  out(promptEl.textContent, 'p'); out(v + '\n');
+  histIdx = -1;
+  const line = v.trim();
+  if (!line) return;
+  FS.history.push(line); if (FS.history.length > 300) FS.history.shift();
+  pending.push(line);
+  busy = true; setPrompt('');
+  try { await runLine(line); } catch (err) { out(String(err.message || err) + '\n', 'err'); }
+  busy = false; setPrompt(); saveFS(); updateFileList(); inputEl.focus();
+}
+function complete() {
+  const v = inputEl.value, m = /(\S*)$/.exec(v), part = m[1];
+  const hits = Object.keys(FS.files).filter(n => n.startsWith(part));
+  if (hits.length === 1) inputEl.value = v.slice(0, v.length - part.length) + hits[0];
+  else if (hits.length > 1) out(hits.join('  ') + '\n', 'dim');
+}
+function updateFileList() {
+  const f = document.getElementById('filelist'); if (f) f.textContent = Object.keys(FS.files).sort().join('  ');
+  // Keep open file pickers in step with the terminal (files appear after the step was opened).
+  for (const sel of document.querySelectorAll('.ans select')) {
+    const keep = sel.value, names = Object.keys(FS.files).sort();
+    sel.replaceChildren(el('option', { value: '' }, 'Choose a file from your terminal'), ...names.map(n => el('option', { value: n }, n)));
+    sel.value = keep && FS.files[keep] ? keep : (FS.files[sel.dataset.want] ? sel.dataset.want : '');
+  }
+}
+
+function tokenize(line) {
+  const toks = []; let cur = null, i = 0;
+  const push = () => { if (cur !== null) { toks.push(cur); cur = null; } };
+  while (i < line.length) {
+    const c = line[i];
+    if (c === '"' || c === "'") {
+      const j = line.indexOf(c, i + 1);
+      if (j < 0) throw new Error('Unclosed quote.');
+      cur = (cur || '') + line.slice(i + 1, j); i = j + 1; continue;
+    }
+    if (/\s/.test(c)) { push(); i++; continue; }
+    if (c === '>') { push(); if (line[i + 1] === '>') { toks.push({ op: '>>' }); i += 2; } else { toks.push({ op: '>' }); i++; } continue; }
+    if (c === '|') { push(); toks.push({ op: '|' }); i++; continue; }
+    cur = (cur || '') + c; i++;
+  }
+  push();
+  return toks;
+}
+
+async function runLine(line) {
+  const toks = tokenize(line);
+  if (toks.some(t => t.op === '|')) throw new Error('Pipes are not available in this lab terminal. Run each command on its own.');
+  let redirect = null;
+  const ri = toks.findIndex(t => t.op);
+  let args = toks;
+  if (ri >= 0) {
+    const target = toks[ri + 1];
+    if (!target || typeof target !== 'string') throw new Error('Missing file name after ' + toks[ri].op);
+    redirect = { mode: toks[ri].op, file: target };
+    args = toks.slice(0, ri).concat(toks.slice(ri + 2));
+  }
+  const [cmd, ...rest] = args;
+  const fn = COMMANDS[cmd];
+  if (!fn) throw new Error(cmd + ': command not found (type help)');
+  const res = await fn(rest);
+  if (res == null) return;
+  if (redirect) {
+    if (!/^[\w.-]+$/.test(redirect.file)) throw new Error('Use a simple file name like notes.txt');
+    writeFile(redirect.file, res, redirect.mode === '>>');
+  } else {
+    if (res instanceof Uint8Array) out('gpg: WARNING: binary output can mess up your terminal; add --armor\n', 'err');
+    else out(res.endsWith('\n') || !res ? res : res + '\n');
+  }
+}
+
+function need(name) { if (!FS.files[name]) throw new Error(name + ': No such file'); return name; }
+function textOf(name) { need(name); return isText(name) ? FS.files[name].t : dec(fileBytes(name)); }
+async function shaHex(alg, bytes) { return [...new Uint8Array(await crypto.subtle.digest(alg, bytes))].map(b => b.toString(16).padStart(2, '0')).join(''); }
+const hashers = { md5sum: async b => md5Hex(b), sha1sum: b => shaHex('SHA-1', b), sha256sum: b => shaHex('SHA-256', b) };
+
+const COMMANDS = {
+  help: () => [
+    'Commands in this lab terminal:',
+    '  ls [-l]                 list files          cat FILE            show a file',
+    '  echo "TEXT" >> FILE     add a line          cp A B / mv A B / rm FILE',
+    '  md5sum FILE             sha1sum FILE        sha256sum FILE      sha256sum -c FILE.sha256',
+    '  gpg --full-generate-key gpg --gen-key       gpg --list-keys     gpg --list-secret-keys',
+    '  gpg --fingerprint [ID]  gpg --export --armor ID > FILE          gpg --import FILE',
+    '  gpg --encrypt --armor -r ID FILE            gpg --decrypt FILE  gpg --symmetric --cipher-algo AES256 --armor FILE',
+    '  restore FILE            put an original lab file back            clear  history  whoami  pwd  date',
+    'Redirect output with > or >>. Up and down arrows recall commands; Tab completes file names.'].join('\n'),
+  clear: () => { [...termEl.childNodes].slice(0, -1).forEach(n => n.remove()); return null; },
+  history: () => FS.history.map((h, i) => String(i + 1).padStart(4) + '  ' + h).join('\n'),
+  whoami: () => L(),
+  pwd: () => '/home/' + L(),
+  date: () => new Date().toString(),
+  ls: a => {
+    const names = Object.keys(FS.files).sort();
+    if (!a.includes('-l')) return names.join('  ');
+    return 'total ' + names.length + '\n' + names.map(n => {
+      const f = FS.files[n], size = fileBytes(n).length, d = new Date(f.m || Date.now());
+      return '-rw-r--r-- 1 ' + L() + ' ' + L() + ' ' + String(size).padStart(6) + ' ' + d.toLocaleString('en-US', { month: 'short' }) + ' ' + String(d.getDate()).padStart(2) + ' ' + d.toTimeString().slice(0, 5) + ' ' + n;
+    }).join('\n');
+  },
+  cat: a => {
+    if (!a.length) throw new Error('cat: give a file name');
+    return a.map(n => { need(n); if (!isText(n)) return '[' + n + ' is a binary file. Use --armor to make text output.]\n'; return FS.files[n].t; }).join('');
+  },
+  echo: a => a.join(' ') + '\n',
+  cp: ([x, y]) => { if (!x || !y) throw new Error('cp: usage cp SOURCE DEST'); need(x); FS.files[y] = { ...FS.files[x], m: Date.now() }; return null; },
+  mv: ([x, y]) => { if (!x || !y) throw new Error('mv: usage mv SOURCE DEST'); need(x); FS.files[y] = { ...FS.files[x], m: Date.now() }; delete FS.files[x]; return null; },
+  rm: a => { a.filter(n => !n.startsWith('-')).forEach(n => { need(n); delete FS.files[n]; }); return null; },
+  restore: async ([n]) => {
+    const o = await originals(); if (S.reply) o['from-instructor.asc'] = S.reply;
+    if (!n || !o[n]) throw new Error('restore: one of ' + Object.keys(o).join(', '));
+    FS.files[n] = { t: o[n], m: Date.now() }; return 'restored ' + n;
+  },
+  nano: () => { throw new Error('Editors are not available here. Add a line with: echo "TEXT" >> FILE'); },
+  vi: () => COMMANDS.nano(), vim: () => COMMANDS.nano(),
+  md5sum: a => hashCmd('md5sum', a), sha1sum: a => hashCmd('sha1sum', a), sha256sum: a => hashCmd('sha256sum', a),
+  gpg: a => gpgCmd(a)
 };
 
-// ------------------------------------------------------------------ form builder
-function field(f, val) {
-  let input; const id = 'f-' + f.k;
-  if (f.type === 'select') input = el('select', { name: f.k, id }, f.options.map(([v, l]) => el('option', { value: v, selected: String(val) === String(v) }, l)));
-  else if (f.type === 'checks') input = el('div', { class: 'pfchecks', role: 'group', 'aria-label': f.label }, f.options.map(([v, l]) => el('label', {}, el('input', { type: 'checkbox', name: f.k, value: v, checked: (val || []).includes(v) }), ' ' + l)));
-  else if (f.type === 'check') input = el('label', {}, el('input', { type: 'checkbox', name: f.k, checked: !!val }), ' ' + (f.text || ''));
-  else if (f.type === 'net') {
-    const [a, m] = String(val || '').split('/');
-    input = el('div', { class: 'row' }, el('input', { type: 'text', name: f.k + '__a', id, value: a || '', placeholder: '10.0.0.0', spellcheck: 'false' }),
-      el('span', {}, '/'), el('select', { name: f.k + '__m', 'aria-label': f.label + ' mask', style: 'flex:0 0 80px' }, [32, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 16, 8].map(n => el('option', { value: n, selected: String(m || 24) === String(n) }, String(n)))));
-  } else input = el('input', { type: f.type || 'text', name: f.k, id, value: val == null ? '' : val, placeholder: f.ph || '', spellcheck: 'false', autocomplete: 'off' });
-  return el('div', { class: 'pfrow' + (f.hide ? ' hidden' : ''), 'data-k': f.k }, el('label', f.type === 'checks' || f.type === 'check' ? {} : { for: id }, f.label), el('div', {}, input, f.help ? el('div', { class: 'fine' }, f.help) : null, f.extra ? f.extra() : null));
+async function hashCmd(name, a) {
+  if (a[0] === '-c') {
+    const lines = textOf(need(a[1] || '')).split('\n').filter(Boolean);
+    let bad = 0; const outL = [];
+    for (const ln of lines) {
+      const m = /^([0-9a-f]+)\s+\*?(.+)$/i.exec(ln.trim());
+      if (!m) continue;
+      if (!FS.files[m[2]]) { outL.push(m[2] + ': FAILED open or read'); bad++; continue; }
+      const ok = (await hashers[name](fileBytes(m[2]))) === m[1].toLowerCase();
+      outL.push(m[2] + ': ' + (ok ? 'OK' : 'FAILED')); if (!ok) bad++;
+    }
+    if (bad) outL.push(name + ': WARNING: ' + bad + ' computed checksum' + (bad > 1 ? 's' : '') + ' did NOT match');
+    return outL.join('\n');
+  }
+  if (!a.length) throw new Error(name + ': give a file name');
+  const lines = [];
+  for (const n of a) { need(n); lines.push((await hashers[name](fileBytes(n))) + '  ' + n); }
+  return lines.join('\n');
 }
-function readForm(form, fields) {
-  const o = {};
-  for (const f of fields) {
-    if (f.type === 'checks') o[f.k] = [...form.querySelectorAll('input[name="' + f.k + '"]:checked')].map(x => x.value);
-    else if (f.type === 'check') o[f.k] = form.querySelector('input[name="' + f.k + '"]').checked;
-    else if (f.type === 'net') { const a = form.querySelector('[name="' + f.k + '__a"]').value.trim(), m = form.querySelector('[name="' + f.k + '__m"]').value; o[f.k] = a ? a + '/' + m : ''; }
-    else o[f.k] = form.querySelector('[name="' + f.k + '"]').value.trim();
+
+// ------------------------------------------------------------------------------------- gpg
+function parseGpg(a) {
+  const o = { ops: [], recipients: [], armor: false, output: null, cipher: null, args: [], batch: false };
+  const takes = { '-r': 'recipients', '--recipient': 'recipients', '-o': 'output', '--output': 'output', '--cipher-algo': 'cipher', '-u': 'skip', '--local-user': 'skip', '--passphrase': 'skip' };
+  const opMap = { e: '--encrypt', d: '--decrypt', c: '--symmetric', k: '--list-keys', K: '--list-secret-keys', a: '--armor', s: '--sign', h: '--help' };
+  for (let i = 0; i < a.length; i++) {
+    let t = a[i];
+    const eq = t.startsWith('--') && t.includes('=') ? t.split('=') : null;
+    if (eq) { t = eq[0]; a.splice(i + 1, 0, eq.slice(1).join('=')); }
+    if (takes[t]) { const v = a[++i]; if (v == null) throw new Error('gpg: missing argument for option "' + t + '"'); if (takes[t] === 'recipients') o.recipients.push(v); else if (takes[t] !== 'skip') o[takes[t]] = v; continue; }
+    if (t === '--armor') { o.armor = true; continue; }
+    if (t === '--batch' || t === '--yes' || t === '--verbose' || t === '-v') { continue; }
+    if (t.startsWith('--')) { o.ops.push(t); continue; }
+    if (/^-[a-zA-Z]+$/.test(t)) {
+      for (const ch of t.slice(1)) {
+        if (ch === 'a') o.armor = true;
+        else if (ch === 'r' || ch === 'o') { const v = a[++i]; if (v == null) throw new Error('gpg: missing argument for option "-' + ch + '"'); if (ch === 'r') o.recipients.push(v); else o.output = v; }
+        else if (opMap[ch]) o.ops.push(opMap[ch]);
+        else throw new Error('gpg: invalid option "-' + ch + '"');
+      }
+      continue;
+    }
+    o.args.push(t);
   }
   return o;
 }
-function editor(title, fields, obj, onSave, onCancel, onChange) {
-  const form = el('form', { class: 'pfform' }, el('h3', {}, title), fields.map(f => field(f, obj[f.k])),
-    el('div', { class: 'row' }, el('button', { class: 'btn small', type: 'submit' }, 'Save'), el('button', { class: 'btn ghost small', type: 'button', onclick: onCancel }, 'Cancel')),
-    el('p', { class: 'error', role: 'alert' }));
-  form.addEventListener('submit', e => {
-    e.preventDefault();
-    const v = readForm(form, fields);
-    const err = onSave(Object.assign({}, obj, v));
-    if (err) form.querySelector('.error').textContent = err;
-  });
-  if (onChange) { form.addEventListener('change', () => onChange(form)); setTimeout(() => onChange(form)); }
-  return form;
-}
-const show = (form, k, on) => { const r = form.querySelector('[data-k="' + k + '"]'); if (r) r.classList.toggle('hidden', !on); };
-function listTable(heads, rows) {
-  return el('div', { class: 'tablewrap' }, el('table', {}, el('thead', {}, el('tr', {}, heads.map(h => el('th', {}, h)))), el('tbody', {}, rows.length ? rows : el('tr', {}, el('td', { colspan: heads.length, class: 'fine' }, 'None configured.')))));
-}
-const act = (label, fn) => el('button', { class: 'btn ghost small', type: 'button', onclick: fn }, label);
-function done(msg, log) { notice = msg; editing = null; save(); if (log) ctx.log(log); draw(); }
-function remove(list, item, what) { const i = list.indexOf(item); if (i >= 0) list.splice(i, 1); done(what + ' deleted.', 'gui delete ' + what.toLowerCase()); }
 
-// ------------------------------------------------------------------ pages
-const NAV = [['dash', 'Dashboard'], ['certs', 'System / Cert Manager'], ['rules', 'Firewall / Rules'], ['ipsec', 'VPN / IPsec'], ['ovpn', 'VPN / OpenVPN']];
-function draw() {
-  if (!root) return;
-  const nav = el('div', { class: 'pfnav' }, el('b', {}, 'pf', el('span', {}, 'Sim')), NAV.map(([id, label]) =>
-    el('button', { class: page === id ? 'on' : '', onclick: () => { page = id; tab = ''; editing = null; notice = ''; ctx.log('gui view ' + id); draw(); } }, label)));
-  const body = el('div', { class: 'pfbody' });
-  if (notice) body.append(el('div', { class: 'pfnote', role: 'status' }, notice));
-  ({ dash, certs, rules, ipsec, ovpn })[page](body);
-  root.replaceChildren(nav, body);
+const OP_ALIASES = { '--full-gen-key': '--full-generate-key', '--generate-key': '--gen-key', '--quick-gen-key': '--gen-key', '--quick-generate-key': '--gen-key', '--list-public-keys': '--list-keys', '--export-secret-key': '--export-secret-keys', '--fingerprints': '--fingerprint', '--sign': '--sign' };
+
+async function gpgCmd(a) {
+  const o = parseGpg(a.slice());
+  const op = OP_ALIASES[o.ops[0]] || o.ops[0];
+  const p = await pgp();
+  switch (op) {
+    case '--version': return 'gpg (GnuPG) 2.4 lab simulation\nlibrary: OpenPGP.js\nPubkey: RSA, ECDH, ECDSA, EDDSA\nCipher: AES, AES192, AES256\nHash: SHA1, SHA224, SHA256, SHA384, SHA512';
+    case '--help': case undefined: return COMMANDS.help();
+    case '--full-generate-key': return genKey(p, true);
+    case '--gen-key': return genKey(p, false);
+    case '--list-keys': return listKeys(p, false, o.args[0]);
+    case '--list-secret-keys': return listKeys(p, true, o.args[0]);
+    case '--fingerprint': return listKeys(p, false, o.args[0], true);
+    case '--export': return exportKey(p, o);
+    case '--export-secret-keys': throw new Error('This lab terminal never exports private keys. Your private key stays in your keyring; share only the public key.');
+    case '--import': return importKey(p, o);
+    case '--encrypt': return encryptCmd(p, o);
+    case '--decrypt': return decryptCmd(p, o);
+    case '--symmetric': return symmetricCmd(p, o);
+    case '--sign': case '--clearsign': case '--detach-sign': throw new Error('Signing is not part of this lab. See gpg --help for the steps it uses.');
+    default: throw new Error('gpg: ' + op + ' is not available in this lab terminal (type help).');
+  }
 }
 
-function dash(b) {
-  b.append(el('h2', {}, 'Work order: ' + W.org),
-    el('p', {}, 'You administer the HQ firewall (pfSense-style simulator). Build a site-to-site IPsec tunnel to the branch office and an OpenVPN server for remote staff, using exactly these values:'),
-    el('table', { class: 'pfwo' }, el('tbody', {}, [
-      ['HQ firewall WAN address', W.wan], ['HQ LAN network', W.lan], ['Branch firewall (remote gateway)', W.remoteGw], ['Branch LAN network', W.remote],
-      ['OpenVPN tunnel network', W.tunnel], ['Certificate authority Common Name', W.ca], ['Server certificate Common Name', W.serverCn], ['Remote user certificate Common Name', W.userCn]
-    ].map(([k, v]) => el('tr', {}, el('th', {}, k), el('td', { class: 'mono' }, v))))),
-    el('p', { class: 'fine' }, 'Your configuration is saved in this browser as you work. Each checkpoint sends it to the lab service to be checked.'),
-    el('div', { class: 'row' }, act('Erase my configuration and start over', () => { if (confirm('Erase your whole lab configuration?')) { C = blank(); done('Configuration erased.', 'gui reset'); } })));
+async function keyInfo(p, armored) {
+  const k = await p.readKey({ armoredKey: armored });
+  const pk = k.keyPacket, sub = k.subkeys[0];
+  const bits = (await k.getAlgorithmInfo()).bits;
+  return {
+    key: k, fpr: k.getFingerprint().toUpperCase(), keyId: k.getKeyID().toHex().toUpperCase(), created: pk.created,
+    algo: 'rsa' + bits, uids: k.getUserIDs(), sub: sub ? { keyId: sub.getKeyID().toHex().toUpperCase(), created: sub.keyPacket.created, algo: 'rsa' + (await sub.getAlgorithmInfo()).bits } : null
+  };
+}
+const ymd = d => new Date(d).toISOString().slice(0, 10);
+async function allKeys(p) {
+  const list = [];
+  if (FS.keys.pub) list.push({ ...(await keyInfo(p, FS.keys.pub)), own: true, armored: FS.keys.pub });
+  for (const a of FS.keys.imported) list.push({ ...(await keyInfo(p, a)), own: false, armored: a });
+  return list;
+}
+function matches(k, q) {
+  if (!q) return true;
+  const s = q.toLowerCase().replace(/\s/g, '').replace(/^0x/, '');
+  return k.uids.some(u => u.toLowerCase().includes(q.toLowerCase())) || k.fpr.toLowerCase().endsWith(s) || (k.sub && k.sub.keyId.toLowerCase() === s);
+}
+async function findKey(p, q) {
+  const hits = (await allKeys(p)).filter(k => matches(k, q));
+  if (!hits.length) throw new Error('gpg: ' + q + ': skipped: No public key');
+  return hits[0];
 }
 
-const KEYLENS = [['1024', '1024'], ['2048', '2048'], ['3072', '3072'], ['4096', '4096']];
-const DIGESTS = [['sha1', 'sha1'], ['sha224', 'sha224'], ['sha256', 'sha256'], ['sha384', 'sha384'], ['sha512', 'sha512']];
-function certs(b) {
-  const t = tab || 'cas';
-  b.append(el('div', { class: 'pftabs' }, [['cas', 'CAs'], ['certs', 'Certificates']].map(([id, l]) => el('button', { class: t === id ? 'on' : '', onclick: () => { tab = id; editing = null; notice = ''; draw(); } }, l))));
-  if (t === 'cas') {
-    if (editing) {
-      const f = [
-        { k: 'descr', label: 'Descriptive name' },
-        { k: 'method', label: 'Method', type: 'select', options: [['internal', 'Create an internal Certificate Authority'], ['import', 'Import an existing Certificate Authority'], ['intermediate', 'Create an intermediate Certificate Authority']] },
-        { k: 'keytype', label: 'Key type', type: 'select', options: [['RSA', 'RSA'], ['ECDSA', 'ECDSA']] },
-        { k: 'keylen', label: 'Key length (bits)', type: 'select', options: KEYLENS },
-        { k: 'digest', label: 'Digest Algorithm', type: 'select', options: DIGESTS, help: 'The digest method used when the CA signs certificates.' },
-        { k: 'lifetime', label: 'Lifetime (days)', type: 'number' },
-        { k: 'cn', label: 'Common Name', ph: 'internal-ca' },
-        { k: 'country', label: 'Country Code', ph: 'US' }, { k: 'state', label: 'State or Province', ph: 'Texas' }, { k: 'city', label: 'City', ph: 'San Antonio' }, { k: 'org', label: 'Organization', ph: 'Rio Bravo Outfitters' }
-      ];
-      b.append(editor(editing.id ? 'Edit Certificate Authority' : 'Add a new Certificate Authority', f, editing, o => {
-        if (!o.descr || !o.cn) return 'Descriptive name and Common Name are required.';
-        if (editing.id) Object.assign(editing, o); else C.cas.push(Object.assign(o, { id: uid('ca') }));
-        done('Certificate authority ' + o.descr + ' saved.', 'gui save ca cn=' + o.cn + ' ' + o.keytype + o.keylen + ' ' + o.digest);
-      }, () => { editing = null; draw(); }));
-      return;
-    }
-    b.append(listTable(['Name', 'Internal', 'Issuer', 'Distinguished Name', 'Key', 'Actions'], C.cas.map(ca => el('tr', {},
-      el('td', {}, ca.descr), el('td', {}, ca.method === 'internal' ? 'yes' : 'no'), el('td', {}, 'self-signed'), el('td', { class: 'mono' }, 'CN=' + ca.cn + (ca.org ? ', O=' + ca.org : '')), el('td', {}, ca.keytype + ' ' + ca.keylen + ', ' + ca.digest),
-      el('td', {}, act('Edit', () => { editing = ca; draw(); }), act('Delete', () => remove(C.cas, ca, 'CA')))))),
-      el('div', { class: 'row' }, el('button', { class: 'btn small', onclick: () => { editing = { method: 'internal', keytype: 'RSA', keylen: '2048', digest: 'sha256', lifetime: 3650, country: 'US' }; draw(); } }, '+ Add')));
+async function genKey(p, full) {
+  if (FS.keys.secret) {
+    out('gpg: You already have a key pair. Making a new one replaces it, and you must submit the new public key again.\n', 'err');
+    if (!/^y/i.test(await ask('Replace your key pair? (y/N) '))) return 'gpg: Key generation canceled.';
+  }
+  let bits = 3072;
+  if (full) {
+    out('Please select what kind of key you want:\n   (1) RSA and RSA\n   (2) DSA and Elgamal\n   (3) DSA (sign only)\n   (4) RSA (sign only)\n   (9) ECC (sign and encrypt) *default*\n');
+    const kind = (await ask('Your selection? ')).trim() || '9';
+    if (kind !== '1') return 'This lab uses RSA so the instructor can reply to your key. Run gpg --full-generate-key again and choose 1.';
+    const ks = (await ask('RSA keys may be between 1024 and 4096 bits long.\nWhat keysize do you want? (3072) ')).trim() || '3072';
+    if (!['2048', '3072', '4096'].includes(ks)) return 'Choose 2048, 3072 or 4096 for this lab. Run the command again.';
+    bits = Number(ks); out('Requested keysize is ' + bits + ' bits\n');
+    out('Please specify how long the key should be valid.\n         0 = key does not expire\n      <n>  = key expires in n days\n');
+    await ask('Key is valid for? (0) ');
+    out('Key does not expire at all\n');
+    if (!/^y/i.test(await ask('Is this correct? (y/N) '))) return 'gpg: Key generation canceled.';
+    out('\nGnuPG needs to construct a user ID to identify your key.\n\n');
   } else {
-    if (editing) {
-      const f = [
-        { k: 'method', label: 'Method', type: 'select', options: [['internal', 'Create an internal Certificate'], ['import', 'Import an existing Certificate'], ['csr', 'Create a Certificate Signing Request']] },
-        { k: 'descr', label: 'Descriptive name' },
-        { k: 'caref', label: 'Certificate authority', type: 'select', options: C.cas.length ? C.cas.map(ca => [ca.id, ca.descr]) : [['', 'No CA defined: add one first']] },
-        { k: 'keytype', label: 'Key type', type: 'select', options: [['RSA', 'RSA'], ['ECDSA', 'ECDSA']] },
-        { k: 'keylen', label: 'Key length (bits)', type: 'select', options: KEYLENS },
-        { k: 'digest', label: 'Digest Algorithm', type: 'select', options: DIGESTS },
-        { k: 'lifetime', label: 'Lifetime (days)', type: 'number' },
-        { k: 'cn', label: 'Common Name', ph: 'www.example.com' },
-        { k: 'type', label: 'Certificate Type', type: 'select', options: [['user', 'User Certificate'], ['server', 'Server Certificate']], help: 'Server certificates are for the VPN server itself; user certificates identify one remote user.' },
-        { k: 'san', label: 'Alternative Names (optional)', ph: 'FQDN or IP' }
-      ];
-      b.append(editor(editing.id ? 'Edit Certificate' : 'Add/Sign a New Certificate', f, editing, o => {
-        if (!o.descr || !o.cn) return 'Descriptive name and Common Name are required.';
-        if (!o.caref) return 'Choose the certificate authority that signs it.';
-        if (editing.id) Object.assign(editing, o); else C.certs.push(Object.assign(o, { id: uid('cert') }));
-        done('Certificate ' + o.descr + ' saved.', 'gui save cert ' + o.type + ' cn=' + o.cn);
-      }, () => { editing = null; draw(); }));
-      return;
+    out('Note: Use "gpg --full-generate-key" for a full featured key generation dialog.\n\nGnuPG needs to construct a user ID to identify your key.\n\n');
+  }
+  const name = (await ask('Real name: ')).trim();
+  if (name.length < 5) return 'gpg: Name must be at least 5 characters long. Run the command again.';
+  const email = (await ask('Email address: ')).trim();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return 'gpg: Not a valid email address. Run the command again.';
+  const comment = full ? (await ask('Comment: ')).trim() : '';
+  const uid = name + (comment ? ' (' + comment + ')' : '') + ' <' + email + '>';
+  out('You selected this USER-ID:\n    "' + uid + '"\n\n');
+  const ok = (await ask('Change (N)ame, ' + (full ? '(C)omment, ' : '') + '(E)mail or (O)kay/(Q)uit? ')).trim().toUpperCase();
+  if (ok !== 'O') return 'gpg: Key generation canceled.';
+  const pass = await ask('Enter passphrase to protect your new key: ', true);
+  if (pass.length < 4) return 'gpg: Passphrase too short (at least 4 characters for this lab). Run the command again.';
+  const again = await ask('Please re-enter this passphrase: ', true);
+  if (again !== pass) return 'gpg: Passphrases do not match. Run the command again.';
+  out('We need to generate a lot of random bytes. It is a good idea to perform\nsome other action (type on the keyboard, move the mouse, utilize the\ndisks) during the prime generation; this gives the random number\ngenerator a better chance to gain enough entropy.\n', 'dim');
+  const k = await p.generateKey({ type: 'rsa', rsaBits: bits, userIDs: [{ name: name + (comment ? ' (' + comment + ')' : ''), email }], passphrase: pass, format: 'armored' });
+  FS.keys.secret = k.privateKey; FS.keys.pub = k.publicKey;
+  const i = await keyInfo(p, k.publicKey);
+  return 'gpg: key ' + i.keyId + ' marked as ultimately trusted\n' +
+    "gpg: revocation certificate stored as '/home/" + L() + '/.gnupg/openpgp-revocs.d/' + i.fpr + ".rev'\n" +
+    'public and secret key created and signed.\n\n' +
+    'pub   ' + i.algo + ' ' + ymd(i.created) + ' [SC]\n      ' + i.fpr + '\nuid                      ' + i.uids[0] + '\n' +
+    (i.sub ? 'sub   ' + i.sub.algo + ' ' + ymd(i.sub.created) + ' [E]\n' : '');
+}
+
+async function listKeys(p, secret, q, fingerprint) {
+  let keys = (await allKeys(p)).filter(k => matches(k, q));
+  if (secret) keys = keys.filter(k => k.own && FS.keys.secret);
+  if (!keys.length) return q ? 'gpg: error reading key: No ' + (secret ? 'secret' : 'public') + ' key' : '';
+  const head = '/home/' + L() + '/.gnupg/' + (secret ? 'pubring.kbx' : 'pubring.kbx') + '\n' + '-'.repeat(24 + L().length) + '\n';
+  return head + keys.map(k => {
+    const fp = fingerprint ? k.fpr.replace(/(.{4})/g, '$1 ').trim().replace(/^((?:\S+ ){5})/, '$1 ') : k.fpr;
+    return (secret ? 'sec   ' : 'pub   ') + k.algo + ' ' + ymd(k.created) + ' [SC]\n      ' + fp + '\n' +
+      'uid           [' + (k.own ? 'ultimate' : ' unknown') + '] ' + k.uids[0] + '\n' +
+      (k.sub ? (secret ? 'ssb   ' : 'sub   ') + k.sub.algo + ' ' + ymd(k.sub.created) + ' [E]\n' : '');
+  }).join('\n');
+}
+
+async function exportKey(p, o) {
+  const keys = (await allKeys(p)).filter(k => matches(k, o.args[0]));
+  if (!keys.length) throw new Error('gpg: WARNING: nothing exported');
+  const k = keys[0];
+  let data;
+  if (o.armor) data = k.armored;
+  else data = (await p.readKey({ armoredKey: k.armored })).write();
+  if (o.output) { writeFile(o.output, data); return null; }
+  return data;
+}
+
+async function importKey(p, o) {
+  const n = o.args[0]; if (!n) throw new Error('gpg: give the file to import');
+  need(n);
+  let key;
+  try { key = isText(n) ? await p.readKey({ armoredKey: FS.files[n].t }) : await p.readKey({ binaryKey: fileBytes(n) }); }
+  catch { throw new Error('gpg: no valid OpenPGP data found.'); }
+  if (key.isPrivate()) throw new Error('gpg: this lab terminal only imports public keys.');
+  const fpr = key.getFingerprint().toUpperCase();
+  if (FS.keys.pub && (await keyInfo(p, FS.keys.pub)).fpr === fpr) return 'gpg: key ' + key.getKeyID().toHex().toUpperCase() + ': "' + key.getUserIDs()[0] + '" not changed\ngpg: Total number processed: 1\ngpg:              unchanged: 1';
+  for (const a of FS.keys.imported) if ((await keyInfo(p, a)).fpr === fpr) return 'gpg: key ' + key.getKeyID().toHex().toUpperCase() + ': "' + key.getUserIDs()[0] + '" not changed\ngpg: Total number processed: 1\ngpg:              unchanged: 1';
+  FS.keys.imported.push(key.armor());
+  return 'gpg: key ' + key.getKeyID().toHex().toUpperCase() + ': public key "' + key.getUserIDs()[0] + '" imported\ngpg: Total number processed: 1\ngpg:               imported: 1';
+}
+
+async function encryptCmd(p, o) {
+  const n = o.args[0]; if (!n) throw new Error('gpg: give the file to encrypt');
+  need(n);
+  if (!o.recipients.length) {
+    const r = (await ask('You did not specify a user ID. (you may use "-r")\n\nCurrent recipients:\n\nEnter the user ID.  End with an empty line: ')).trim();
+    if (!r) throw new Error('gpg: no valid addressees');
+    o.recipients.push(r);
+  }
+  const keys = [];
+  for (const r of o.recipients) {
+    const k = await findKey(p, r);
+    if (!k.own) {
+      out('gpg: ' + k.sub.keyId + ': There is no assurance this key belongs to the named user\n\n' +
+        'sub  ' + k.sub.algo + '/' + k.sub.keyId + ' ' + ymd(k.sub.created) + ' ' + k.uids[0] + '\n' +
+        ' Primary key fingerprint: ' + k.fpr.replace(/(.{4})/g, '$1 ').trim() + '\n\n' +
+        'It is NOT certain that the key belongs to the person named\nin the user ID.  If you *really* know what you are doing,\nyou may answer the next question with yes.\n\n');
+      if (!/^y/i.test(await ask('Use this key anyway? (y/N) '))) throw new Error('gpg: ' + n + ': encryption failed: Unusable public key');
     }
-    const caName = id => (C.cas.find(c => c.id === id) || {}).descr || '(missing CA)';
-    b.append(listTable(['Name', 'Issuer', 'Distinguished Name', 'Type', 'Key', 'Actions'], C.certs.map(c => el('tr', {},
-      el('td', {}, c.descr), el('td', {}, caName(c.caref)), el('td', { class: 'mono' }, 'CN=' + c.cn), el('td', {}, c.type === 'server' ? 'Server' : 'User'), el('td', {}, c.keytype + ' ' + c.keylen + ', ' + c.digest),
-      el('td', {}, act('Edit', () => { editing = c; draw(); }), act('Delete', () => remove(C.certs, c, 'Certificate')))))),
-      el('div', { class: 'row' }, el('button', { class: 'btn small', onclick: () => { editing = { method: 'internal', caref: (C.cas[0] || {}).id || '', keytype: 'RSA', keylen: '2048', digest: 'sha256', lifetime: 398, type: 'user' }; draw(); } }, '+ Add/Sign')));
+    keys.push(k.key);
   }
+  const msg = await p.createMessage({ binary: fileBytes(n), filename: n });
+  const data = await p.encrypt({ message: msg, encryptionKeys: keys, format: o.armor ? 'armored' : 'binary' });
+  const outName = o.output || n + (o.armor ? '.asc' : '.gpg');
+  if (FS.files[outName] && !(await confirmOverwrite(outName))) return 'gpg: signing failed: Operation cancelled';
+  writeFile(outName, data);
+  return null;
+}
+async function confirmOverwrite(name) { return /^y/i.test(await ask("File '" + name + "' exists. Overwrite? (y/N) ")); }
+
+async function decryptCmd(p, o) {
+  const n = o.args[0]; if (!n) throw new Error('gpg: give the file to decrypt');
+  need(n);
+  let message;
+  try { message = isText(n) ? await p.readMessage({ armoredMessage: FS.files[n].t }) : await p.readMessage({ binaryMessage: fileBytes(n) }); }
+  catch { throw new Error('gpg: no valid OpenPGP data found.\ngpg: decrypt_message failed: Unknown system error'); }
+  const ids = message.getEncryptionKeyIDs().map(k => k.toHex().toUpperCase());
+  let data;
+  if (ids.length) {
+    if (!FS.keys.secret) throw new Error('gpg: encrypted with RSA key, ID ' + ids[0] + '\ngpg: decryption failed: No secret key');
+    const me = await keyInfo(p, FS.keys.pub);
+    if (!me.sub || !ids.includes(me.sub.keyId)) {
+      throw new Error('gpg: encrypted with RSA key, ID ' + ids[0] + '\ngpg: decryption failed: No secret key' +
+        (n === 'from-instructor.asc' ? '\n(This reply was made for the public key you submitted. If you made a new key since then, submit the new mykey.asc again.)' : ''));
+    }
+    const pass = await ask('Enter passphrase to unlock the OpenPGP secret key "' + me.uids[0] + '": ', true);
+    let priv;
+    try { priv = await p.decryptKey({ privateKey: await p.readPrivateKey({ armoredKey: FS.keys.secret }), passphrase: pass }); }
+    catch { throw new Error('gpg: public key decryption failed: Bad passphrase\ngpg: decryption failed: No secret key'); }
+    out('gpg: encrypted with ' + me.sub.algo + ' key, ID ' + me.sub.keyId + ', created ' + ymd(me.sub.created) + '\n      "' + me.uids[0] + '"\n');
+    data = (await p.decrypt({ message, decryptionKeys: priv, format: 'binary' })).data;
+  } else {
+    const pass = await ask('Enter passphrase: ', true);
+    try { data = (await p.decrypt({ message, passwords: [pass], format: 'binary' })).data; }
+    catch { throw new Error('gpg: decryption failed: Bad session key (wrong passphrase)'); }
+    out('gpg: AES encrypted data\ngpg: encrypted with 1 passphrase\n');
+  }
+  if (o.output) { writeFile(o.output, textOrBytes(data)); return null; }
+  return textOrBytes(data);
+}
+function textOrBytes(b) {
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { return b; }
 }
 
-const IFACES = [['WAN', 'WAN'], ['IPsec', 'IPsec'], ['OpenVPN', 'OpenVPN']];
-const ADDR = [['any', 'any'], ['single', 'Single host or alias'], ['network', 'Network'], ['wanaddr', 'WAN address'], ['lan', 'LAN net']];
-function addrText(t, v) { return { any: '*', single: v, network: v, wanaddr: 'WAN address', lan: 'LAN net' }[t] || '*'; }
-function rules(b) {
-  const t = tab || 'WAN';
-  b.append(el('div', { class: 'pftabs' }, IFACES.map(([id, l]) => el('button', { class: t === id ? 'on' : '', onclick: () => { tab = id; editing = null; notice = ''; draw(); } }, l))));
-  const list = C.rules[t];
-  if (editing) {
-    const f = [
-      { k: 'action', label: 'Action', type: 'select', options: [['pass', 'Pass'], ['block', 'Block'], ['reject', 'Reject']] },
-      { k: 'proto', label: 'Protocol', type: 'select', options: [['any', 'Any'], ['tcp', 'TCP'], ['udp', 'UDP'], ['tcpudp', 'TCP/UDP'], ['icmp', 'ICMP'], ['esp', 'ESP'], ['ah', 'AH']] },
-      { k: 'srcType', label: 'Source', type: 'select', options: ADDR },
-      { k: 'src', label: 'Source address', ph: '192.0.2.10', help: 'For Network, include the mask, for example 10.1.2.0/24.' },
-      { k: 'dstType', label: 'Destination', type: 'select', options: ADDR },
-      { k: 'dst', label: 'Destination address', ph: '10.1.2.0/24' },
-      { k: 'dport', label: 'Destination port', ph: 'for example 500', help: 'Only for TCP or UDP.' },
-      { k: 'descr', label: 'Description' }
-    ];
-    b.append(editor((editing.id ? 'Edit' : 'Add') + ' firewall rule (' + t + ')', f, editing, o => {
-      if ((o.srcType === 'single' || o.srcType === 'network') && !o.src) return 'Enter the source address.';
-      if ((o.dstType === 'single' || o.dstType === 'network') && !o.dst) return 'Enter the destination address.';
-      if (/^(tcp|udp|tcpudp)$/.test(o.proto) && o.dport && !/^\d{1,5}(-\d{1,5})?$/.test(o.dport)) return 'Destination port must be a number or a range.';
-      if (!/^(tcp|udp|tcpudp)$/.test(o.proto)) o.dport = '';
-      if (o.srcType !== 'single' && o.srcType !== 'network') o.src = '';
-      if (o.dstType !== 'single' && o.dstType !== 'network') o.dst = '';
-      if (editing.id) Object.assign(editing, o); else list.push(Object.assign(o, { id: uid('r') }));
-      done('Rule saved on ' + t + '. The changes have been applied.', 'gui save rule ' + t + ' ' + o.action + ' ' + o.proto + ' ' + addrText(o.srcType, o.src) + ' -> ' + addrText(o.dstType, o.dst) + (o.dport ? ':' + o.dport : ''));
-    }, () => { editing = null; draw(); }, form => {
-      const g = k => form.querySelector('[name="' + k + '"]').value;
-      show(form, 'src', /single|network/.test(g('srcType'))); show(form, 'dst', /single|network/.test(g('dstType'))); show(form, 'dport', /^(tcp|udp|tcpudp)$/.test(g('proto')));
-    }));
-    return;
-  }
-  b.append(listTable(['Action', 'Protocol', 'Source', 'Destination', 'Port', 'Description', 'Actions'], list.map(x => el('tr', {},
-    el('td', {}, x.action === 'pass' ? '✔ pass' : '✖ ' + x.action), el('td', {}, x.proto.toUpperCase()), el('td', { class: 'mono' }, addrText(x.srcType, x.src)), el('td', { class: 'mono' }, addrText(x.dstType, x.dst)),
-    el('td', {}, x.dport || '*'), el('td', {}, x.descr), el('td', {}, act('Edit', () => { editing = x; draw(); }), act('Delete', () => remove(list, x, 'Rule')))))),
-    el('p', { class: 'fine' }, t === 'WAN' ? 'Anything not passed here is blocked by the default deny rule.' : 'Rules on this tab filter traffic arriving through the ' + t + ' tunnel.'),
-    el('div', { class: 'row' }, el('button', { class: 'btn small', onclick: () => { editing = { action: 'pass', proto: 'tcp', srcType: 'any', dstType: t === 'WAN' ? 'wanaddr' : 'lan' }; draw(); } }, '+ Add rule')));
+async function symmetricCmd(p, o) {
+  const n = o.args[0]; if (!n) throw new Error('gpg: give the file to encrypt');
+  need(n);
+  const algos = { AES: 'aes128', AES128: 'aes128', AES192: 'aes192', AES256: 'aes256' };
+  const want = (o.cipher || 'AES128').toUpperCase();
+  if (!algos[want]) throw new Error('gpg: selected cipher algorithm is invalid (this lab supports AES, AES192, AES256)');
+  const pass = await ask('Enter passphrase: ', true);
+  if (!pass) throw new Error('gpg: symmetric encryption of \'' + n + '\' failed: No passphrase given');
+  const again = await ask('Repeat passphrase: ', true);
+  if (again !== pass) throw new Error('gpg: passphrases do not match');
+  const msg = await p.createMessage({ binary: fileBytes(n), filename: n });
+  const data = await p.encrypt({ message: msg, passwords: [pass], format: o.armor ? 'armored' : 'binary',
+    config: { preferredSymmetricAlgorithm: p.enums.symmetric[algos[want]], s2kIterationCountByte: 96, aeadProtect: false } });
+  const outName = o.output || n + (o.armor ? '.asc' : '.gpg');
+  if (FS.files[outName] && !(await confirmOverwrite(outName))) return 'gpg: canceled';
+  writeFile(outName, data);
+  return null;
 }
-
-const DH = [['1', '1 (768 bit)'], ['2', '2 (1024 bit)'], ['5', '5 (1536 bit)'], ['14', '14 (2048 bit)'], ['15', '15 (3072 bit)'], ['16', '16 (4096 bit)'], ['19', '19 (nist ecp256)'], ['20', '20 (nist ecp384)'], ['21', '21 (nist ecp521)']];
-const HASH = [['md5', 'MD5'], ['sha1', 'SHA1'], ['sha256', 'SHA256'], ['sha384', 'SHA384'], ['sha512', 'SHA512']];
-function ipsec(b) {
-  if (editing && editing._kind === 'p1') {
-    const f = [
-      { k: 'descr', label: 'Description' },
-      { k: 'iketype', label: 'Key Exchange version', type: 'select', options: [['ikev1', 'IKEv1'], ['ikev2', 'IKEv2'], ['auto', 'Auto']] },
-      { k: 'iface', label: 'Interface', type: 'select', options: [['wan', 'WAN'], ['lan', 'LAN']] },
-      { k: 'remoteGw', label: 'Remote Gateway', ph: '192.0.2.1', help: 'The public address of the other end of the tunnel.' },
-      { k: 'auth', label: 'Authentication Method', type: 'select', options: [['psk', 'Mutual PSK'], ['cert', 'Mutual Certificate']] },
-      { k: 'psk', label: 'Pre-Shared Key', help: 'Use a long random key.', extra: () => act('Generate new Pre-Shared Key', e => { const a = new Uint8Array(30); crypto.getRandomValues(a); e.target.closest('.pfrow').querySelector('input').value = btoa(String.fromCharCode(...a)).replace(/[+/=]/g, ''); }) },
-      { k: 'enc', label: 'Encryption Algorithm', type: 'select', options: [['aes', 'AES'], ['aes128gcm', 'AES128-GCM'], ['aes256gcm', 'AES256-GCM'], ['3des', '3DES']] },
-      { k: 'keylen', label: 'Key length', type: 'select', options: [['128', '128 bits'], ['192', '192 bits'], ['256', '256 bits']] },
-      { k: 'hash', label: 'Hash Algorithm', type: 'select', options: HASH },
-      { k: 'dh', label: 'DH Group', type: 'select', options: DH },
-      { k: 'lifetime', label: 'Life Time (seconds)', type: 'number' },
-      { k: 'mobike', label: 'MOBIKE', type: 'check', text: 'Enable MOBIKE (mobility and multihoming)' }
-    ];
-    b.append(editor('VPN / IPsec / Tunnels / Edit Phase 1', f, editing, o => {
-      if (!/^\d+\.\d+\.\d+\.\d+$/.test(o.remoteGw)) return 'Enter the remote gateway as an IPv4 address.';
-      if (o.auth === 'psk' && !o.psk) return 'Enter or generate a pre-shared key.';
-      delete o._kind;
-      if (editing.id) { Object.assign(editing, o); delete editing._kind; } else C.p1.push(Object.assign(o, { id: uid('p1') }));
-      done('Phase 1 saved. The changes have been applied.', 'gui save p1 ' + o.iketype + ' gw=' + o.remoteGw + ' ' + o.enc + o.keylen + ' ' + o.hash + ' dh' + o.dh);
-    }, () => { editing = null; draw(); }, form => { show(form, 'psk', form.querySelector('[name=auth]').value === 'psk'); show(form, 'keylen', form.querySelector('[name=enc]').value === 'aes'); }));
-    return;
-  }
-  if (editing && editing._kind === 'p2') {
-    const f = [
-      { k: 'descr', label: 'Description' },
-      { k: 'mode', label: 'Mode', type: 'select', options: [['tunnel', 'Tunnel IPv4'], ['transport', 'Transport'], ['vti', 'Routed (VTI)']] },
-      { k: 'localType', label: 'Local Network', type: 'select', options: [['lan', 'LAN subnet'], ['network', 'Network']] },
-      { k: 'localNet', label: 'Local address', type: 'net' },
-      { k: 'remote', label: 'Remote Network', type: 'net', help: 'The branch LAN, for example 10.1.2.0 / 24.' },
-      { k: 'proto', label: 'Protocol', type: 'select', options: [['esp', 'ESP'], ['ah', 'AH']], help: 'ESP is encryption, AH is authentication only.' },
-      { k: 'enc', label: 'Encryption Algorithms', type: 'checks', options: [['aes128', 'AES 128'], ['aes256', 'AES 256'], ['aes128gcm', 'AES128-GCM'], ['aes256gcm', 'AES256-GCM'], ['3des', '3DES']] },
-      { k: 'hash', label: 'Hash Algorithms', type: 'select', options: HASH },
-      { k: 'pfs', label: 'PFS key group', type: 'select', options: [['0', 'off'], ...DH] },
-      { k: 'lifetime', label: 'Life Time (seconds)', type: 'number' }
-    ];
-    b.append(editor('VPN / IPsec / Tunnels / Edit Phase 2', f, editing, o => {
-      o.local = o.localType === 'lan' ? W.lan : o.localNet;
-      if (!o.local || !o.remote) return 'Enter the local and remote networks.';
-      if (!o.enc.length) return 'Select at least one encryption algorithm.';
-      delete o._kind;
-      if (editing.id) { Object.assign(editing, o); delete editing._kind; } else C.p2.push(Object.assign(o, { id: uid('p2') }));
-      done('Phase 2 saved. The changes have been applied.', 'gui save p2 ' + o.mode + ' ' + o.local + ' <-> ' + o.remote + ' ' + o.proto + ' ' + o.enc.join('+') + ' pfs' + o.pfs);
-    }, () => { editing = null; draw(); }, form => show(form, 'localNet', form.querySelector('[name=localType]').value === 'network')));
-    return;
-  }
-  b.append(el('h3', {}, 'VPN / IPsec / Tunnels'));
-  if (!C.p1.length) b.append(el('p', { class: 'fine' }, 'No IPsec tunnels are configured.'));
-  for (const p of C.p1) {
-    const kids = C.p2.filter(x => x.p1 === p.id);
-    b.append(el('div', { class: 'pfp1' },
-      el('div', { class: 'row' }, el('b', {}, 'Phase 1: ' + (p.descr || p.remoteGw)), el('span', { class: 'fine mono' }, p.iketype.toUpperCase() + ' ' + p.iface.toUpperCase() + ' -> ' + p.remoteGw + ', ' + (p.enc === 'aes' ? 'AES ' + p.keylen : p.enc.toUpperCase()) + ', ' + p.hash.toUpperCase() + ', DH ' + p.dh),
-        act('Edit', () => { editing = Object.assign(p, { _kind: 'p1' }); draw(); }), act('Delete', () => { C.p2 = C.p2.filter(x => x.p1 !== p.id); remove(C.p1, p, 'Phase 1'); })),
-      listTable(['Mode', 'Local subnet', 'Remote subnet', 'P2 Protocol', 'Encryption', 'Actions'], kids.map(k => el('tr', {}, el('td', {}, k.mode), el('td', { class: 'mono' }, k.localType === 'lan' ? 'LAN subnet (' + k.local + ')' : k.local), el('td', { class: 'mono' }, k.remote), el('td', {}, k.proto.toUpperCase()), el('td', {}, k.enc.join(', ') + ' / ' + k.hash.toUpperCase() + ' / PFS ' + k.pfs),
-        el('td', {}, act('Edit', () => { editing = Object.assign(k, { _kind: 'p2' }); draw(); }), act('Delete', () => remove(C.p2, k, 'Phase 2')))))),
-      el('div', { class: 'row' }, el('button', { class: 'btn ghost small', onclick: () => { editing = { _kind: 'p2', p1: p.id, mode: 'tunnel', localType: 'lan', proto: 'esp', enc: ['aes128'], hash: 'sha1', pfs: '0', lifetime: 3600 }; draw(); } }, '+ Add P2'))));
-  }
-  b.append(el('div', { class: 'row' }, el('button', { class: 'btn small', onclick: () => { editing = { _kind: 'p1', iketype: 'ikev1', iface: 'wan', auth: 'psk', enc: 'aes', keylen: '128', hash: 'sha1', dh: '2', lifetime: 28800 }; draw(); } }, '+ Add P1')));
-}
-
-function ovpn(b) {
-  if (editing) {
-    const f = [
-      { k: 'descr', label: 'Description' },
-      { k: 'mode', label: 'Server mode', type: 'select', options: [['p2p_tls', 'Peer to Peer ( SSL/TLS )'], ['p2p_shared', 'Peer to Peer ( Shared Key )'], ['remote_ssl', 'Remote Access ( SSL/TLS )'], ['remote_user', 'Remote Access ( User Auth )'], ['remote_ssl_user', 'Remote Access ( SSL/TLS + User Auth )']] },
-      { k: 'proto', label: 'Protocol', type: 'select', options: [['udp4', 'UDP on IPv4 only'], ['tcp4', 'TCP on IPv4 only'], ['udp6', 'UDP on IPv6 only']] },
-      { k: 'iface', label: 'Interface', type: 'select', options: [['wan', 'WAN'], ['lan', 'LAN']] },
-      { k: 'port', label: 'Local port', type: 'number' },
-      { k: 'caref', label: 'Peer Certificate Authority', type: 'select', options: C.cas.length ? C.cas.map(c => [c.id, c.descr]) : [['', 'No CA defined']] },
-      { k: 'certref', label: 'Server certificate', type: 'select', options: C.certs.length ? C.certs.map(c => [c.id, c.descr + ' (' + (c.type === 'server' ? 'Server' : 'User') + ')']) : [['', 'No certificates defined']] },
-      { k: 'dh', label: 'DH Parameter Length', type: 'select', options: [['1024', '1024 bit'], ['2048', '2048 bit'], ['4096', '4096 bit']] },
-      { k: 'ciphers', label: 'Data Encryption Algorithms', type: 'checks', options: [['AES-256-GCM', 'AES-256-GCM'], ['AES-128-GCM', 'AES-128-GCM'], ['CHACHA20-POLY1305', 'CHACHA20-POLY1305'], ['AES-256-CBC', 'AES-256-CBC'], ['BF-CBC', 'BF-CBC']], help: 'The first one checked is preferred.' },
-      { k: 'digest', label: 'Auth digest algorithm', type: 'select', options: [['SHA1', 'SHA1 (160-bit)'], ['SHA256', 'SHA256 (256-bit)'], ['SHA512', 'SHA512 (512-bit)']] },
-      { k: 'tunnel', label: 'IPv4 Tunnel Network', ph: '10.0.8.0/24', help: 'Clients get addresses from this network (CIDR).' },
-      { k: 'local', label: 'IPv4 Local network(s)', ph: '10.0.0.0/24', help: 'Networks clients can reach (CIDR).' }
-    ];
-    b.append(editor('VPN / OpenVPN / Servers / Edit', f, editing, o => {
-      if (!/^\d+\.\d+\.\d+\.\d+\/\d+$/.test(o.tunnel) || !/^\d+\.\d+\.\d+\.\d+\/\d+$/.test(o.local)) return 'Enter the tunnel and local networks in CIDR form, for example 10.0.8.0/24.';
-      if (!o.ciphers.length) return 'Select at least one data encryption algorithm.';
-      if (editing.id) Object.assign(editing, o); else C.ovpn.push(Object.assign(o, { id: uid('ov') }));
-      done('OpenVPN server saved. The changes have been applied.', 'gui save openvpn ' + o.mode + ' ' + o.proto + ':' + o.port + ' ' + o.ciphers.join('+') + ' tun=' + o.tunnel);
-    }, () => { editing = null; draw(); }));
-    return;
-  }
-  const cn = id => (C.certs.find(c => c.id === id) || {}).descr || '(none)';
-  b.append(el('h3', {}, 'VPN / OpenVPN / Servers'),
-    listTable(['Interface', 'Protocol / Port', 'Tunnel Network', 'Crypto', 'Certificate', 'Actions'], C.ovpn.map(s => el('tr', {},
-      el('td', {}, s.iface.toUpperCase()), el('td', {}, s.proto.toUpperCase() + ' / ' + s.port), el('td', { class: 'mono' }, s.tunnel), el('td', {}, s.ciphers.join(', ') + ' / ' + s.digest), el('td', {}, cn(s.certref)),
-      el('td', {}, act('Edit', () => { editing = s; draw(); }), act('Delete', () => remove(C.ovpn, s, 'OpenVPN server')))))),
-    el('div', { class: 'row' }, el('button', { class: 'btn small', onclick: () => { editing = { mode: 'p2p_tls', proto: 'udp4', iface: 'wan', port: 1194, caref: (C.cas[0] || {}).id || '', certref: (C.certs[0] || {}).id || '', dh: '2048', ciphers: ['AES-128-GCM'], digest: 'SHA1' }; draw(); } }, '+ Add')));
-}
-
-runLab({
-  lab: '01', workspace: ws, wide: true,
-  sections: [
-    { n: 1, title: 'Section 1: Site-to-site IPsec VPN', pts: 50 },
-    { n: 1.5, title: 'Check-in', pts: 0 },
-    { n: 2, title: 'Section 2: OpenVPN for remote users', pts: 30 }
-  ],
-  steps: [
-    { id: 'C1', sec: 1, title: 'Create a certificate authority', kind: 'config',
-      text: () => ['Read your **Dashboard** work order first. Every value you need is there and it is different for every student.',
-        'Go to **System / Cert Manager**, CAs tab, and add an **internal** certificate authority. Common Name: your work order\'s CA name. Use RSA 2048 or longer and sha256. Screenshot the CA list, then press the button below.'] },
-    { id: 'C2', sec: 1, title: 'Create the VPN server certificate', kind: 'config',
-      text: () => ['On the **Certificates** tab, add an internal certificate signed by your CA. Certificate Type: **Server Certificate**; Common Name: the server name from your work order.'] },
-    { id: 'C3', sec: 1, title: 'IPsec Phase 1 to the branch', kind: 'config',
-      text: () => ['Go to **VPN / IPsec** and add a Phase 1. Use **IKEv2** on the **WAN**, the branch firewall as the remote gateway, **Mutual PSK** with a generated key, **AES 256**, **SHA256** and **DH group 14** or stronger.',
-        'The defaults the form starts with are weak on purpose. Every choice you change is one you can explain in your report.'] },
-    { id: 'C4', sec: 1, title: 'IPsec Phase 2 networks', kind: 'config',
-      text: () => ['Add a Phase 2 under your tunnel: **Tunnel IPv4** mode, local network = **LAN subnet**, remote network = the branch LAN, protocol **ESP**, **AES 256**, **SHA256** and **PFS group 14** or stronger.'] },
-    { id: 'C5', sec: 1, title: 'Firewall rules for IPsec', kind: 'config',
-      text: () => ['In **Firewall / Rules**, WAN tab, pass **UDP 500** (IKE), **UDP 4500** (NAT traversal) and **ESP** from the branch gateway (Single host) to the **WAN address**.',
-        'On the **IPsec** tab, pass traffic from the branch LAN (Network) to **LAN net**. Screenshot both tabs.'] },
-    { id: 'K', sec: 1.5, title: 'Check-in code', kind: 'checkin',
-      text: () => ['Open your Lab 01 assignment in Canvas and find the comment that holds your lab link. Enter the check-in code from that comment.'] },
-    { id: 'C6', sec: 2, title: 'OpenVPN remote access server', kind: 'config',
-      text: () => ['Go to **VPN / OpenVPN** and add a server: **Remote Access (SSL/TLS)** or **SSL/TLS + User Auth**, **UDP on IPv4**, **WAN**, port **1194**, your CA and your server certificate, **AES-256-GCM** first, **SHA256**, and the tunnel and local networks from the work order.'] },
-    { id: 'C7', sec: 2, title: 'Firewall rules for OpenVPN', kind: 'config',
-      text: () => ['On the **WAN** tab, pass **UDP 1194** to the WAN address. On the **OpenVPN** tab, pass traffic from the tunnel network (Network) to **LAN net**.'] },
-    { id: 'C8', sec: 2, title: 'Certificate for a remote user', kind: 'config',
-      text: () => ['Each remote user needs their own certificate from your CA. Add a **User Certificate** whose Common Name is your UTSA ID (see the work order). Screenshot the certificate list.'] }
-  ],
-  section3: [
-    { b: 'MOBIKE.', t: 'Phase 1 has a MOBIKE option. Research what MOBIKE (RFC 4555) does for IKEv2 tunnels, when you would enable it (for example a laptop moving between Wi-Fi and cellular), and whether the HQ to branch tunnel needs it.' },
-    { b: 'Explicit rules instead of automatic ones.', t: 'pfSense can add hidden automatic rules for IPsec. Explain why an administrator would disable them and write explicit rules instead, using the WAN rules you built (sources, destinations, protocols) as your example.' },
-    { b: 'IPsec or OpenVPN.', t: 'Compare the site-to-site IPsec tunnel and the OpenVPN remote access server you built: authentication (PSK versus certificates), the ports they need, and which you would choose for each use. Explain what would happen if a pre-shared key leaked.' }
-  ]
-});
