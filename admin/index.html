@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Lab dashboard</title>
+<link rel="stylesheet" href="../assets/lab.css">
+<style>
+.flags { display: grid; gap: 4px; }
+.flag { font-size: 12px; padding: 3px 8px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); }
+.flag.high { background: var(--bad-bg); color: var(--bad); }
+.controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+.controls select, .controls input { font: 14px var(--sans); padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+.stats { display: flex; gap: 18px; flex-wrap: wrap; font-size: 14px; color: var(--muted); margin-bottom: 12px; }
+.stats b { color: var(--ink); }
+tr.sel td { background: var(--soft); }
+tbody tr { cursor: pointer; }
+.timeline { display: grid; gap: 2px; font-size: 13px; }
+.timeline div { display: grid; grid-template-columns: 150px 90px 60px 1fr; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.timeline .bad { color: var(--bad); } .timeline .good { color: var(--ok); }
+.timeline time { font-family: var(--mono); color: var(--muted); }
+</style>
+</head>
+<body>
+<header class="top"><span class="t">Lab dashboard</span><span class="who" id="gen"></span></header>
+<main>
+  <div class="controls">
+    <label>Lab <select id="lab"><option value="02">Lab 02</option></select></label>
+    <label><input type="checkbox" id="showTest"> show test identities</label>
+    <button class="btn small" id="reload">Refresh</button>
+    <span class="fine" id="msg"></span>
+  </div>
+  <div class="stats" id="stats"></div>
+  <div class="card tablewrap"><table>
+    <thead><tr><th>Student</th><th>Status</th><th>Checkpoints</th><th>Sections 1-2</th><th>Time S1 / S2</th><th>Last activity</th><th>Flags</th></tr></thead>
+    <tbody id="rows"><tr><td colspan="7">Loading...</td></tr></tbody>
+  </table></div>
+  <section class="card" id="detail" style="margin-top:16px" hidden></section>
+</main>
+<script type="module" src="admin.js"></script>
+</body>
+</html>
