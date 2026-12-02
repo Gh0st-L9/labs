@@ -1,7 +1,7 @@
 // Shared page frame for the ISC 3423 browser labs: personal link, attestation, checkpoint panel,
 // check-in, completion code, activity log and Section 3. Each lab supplies its steps and a workspace.
 // This file holds no answers. Every answer is checked by the lab service.
-import { api, deviceSignals, publicIp, readToken, el, attestationForm, trackingBanner } from './common.js';
+import { api, deviceSignals, publicIp, readToken, el, attestationForm, trackingBanner, agentNotice, watchInput, inputSignals } from './common.js';
 
 export { el };
 
@@ -46,7 +46,9 @@ export function runLab(cfg) {
     if (!token) return fatal('This page needs your personal lab link.');
     const ipP = publicIp();
     device = await deviceSignals();
+    watchInput();
     const info = await api({ action: 'open', lab: LAB, t: token, device });
+    agentNotice(info);
     document.getElementById('who').textContent = info.login;
     const { start, err } = await attestationForm(app, info);
     ip = await ipP;
@@ -68,7 +70,7 @@ export function runLab(cfg) {
     if (!pending.length && !force && Date.now() - lastSent < 120000) return;
     const cmds = pending.splice(0);
     lastSent = Date.now();
-    try { await api({ action: 'beat', lab: LAB, t: token, sid, cmds }, { timeoutMs: 30000 }); }
+    try { await api({ action: 'beat', lab: LAB, t: token, sid, cmds, auto: inputSignals() }, { timeoutMs: 30000 }); }
     catch { pending.unshift(...cmds); }
   }
 
@@ -132,8 +134,8 @@ export function runLab(cfg) {
         const cmds = pending.splice(0);
         let r;
         try {
-          r = s.id === 'K' ? await api({ action: 'checkin', lab: LAB, t: token, sid, code: a, cmds })
-            : await api({ action: 'check', lab: LAB, t: token, sid, step: s.id, answer: a, cmds });
+          r = s.id === 'K' ? await api({ action: 'checkin', lab: LAB, t: token, sid, code: a, cmds, auto: inputSignals() })
+            : await api({ action: 'check', lab: LAB, t: token, sid, step: s.id, answer: a, cmds, auto: inputSignals() });
         } catch (e) { pending.unshift(...cmds); throw e; }
         if (s.id === 'K') { if (r.ok) S.checkin = true; }
         else if (r.state) { S = Object.assign(S, r.state); }
@@ -161,6 +163,6 @@ export function runLab(cfg) {
     return el('section', { class: 'card report', style: 'margin-top:18px' },
       el('div', { class: 'sechead' }, el('h2', {}, 'Section 3: Challenge and analysis (in your report)'), el('span', {}, '20 points')),
       el('ol', {}, cfg.section3.map(q => el('li', {}, el('b', {}, q.b + ' '), md(q.t)))),
-      el('p', { class: 'fine' }, cfg.report || ('Your PDF report needs: the completion code on page 1, a screenshot for each checkpoint in Sections 1 and 2, and your Section 3 answers. Disclose any AI tool use as the syllabus requires. Upload it to the Lab ' + LAB + ' assignment in Canvas.')));
+      el('p', { class: 'fine' }, cfg.report || ('Your PDF report: put the completion code on page 1, then write one continuous narrative with a short introduction, each checkpoint with its screenshot beneath the paragraph that describes it, your Section 3 answers, and a personal conclusion about what you learned. No section headings or appendices. If any tool touched your writing, disclose it in both your report and your Canvas submission comment. Upload it to the Lab ' + LAB + ' assignment in Canvas.')));
   }
 }

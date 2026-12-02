@@ -1,7 +1,7 @@
 // Lab 01: Applying Encryption and Hashing Algorithms.
 // A simulated Linux terminal with real cryptography: hashes come from WebCrypto (MD5 from md5.js),
 // keys and messages from OpenPGP.js. Every answer is checked by the lab service, never here.
-import { api, deviceSignals, publicIp, readToken, el, attestationForm, trackingBanner } from '../assets/common.js';
+import { api, deviceSignals, publicIp, readToken, el, attestationForm, trackingBanner, agentNotice, watchInput, inputSignals } from '../assets/common.js';
 import { md5Hex } from '../assets/md5.js';
 
 const LAB = '01';
@@ -33,7 +33,9 @@ async function boot() {
   if (!token) return fatal('This page needs your personal lab link.');
   const ipP = publicIp();
   device = await deviceSignals();
+  watchInput();
   const info = await api({ action: 'open', lab: LAB, t: token, device });
+  agentNotice(info);
   document.getElementById('who').textContent = info.login;
   const { start, err } = await attestationForm(app, info);
   ip = await ipP;
@@ -55,7 +57,7 @@ async function heartbeat(force) {
   if (!pending.length && !force && Date.now() - lastSent < 120000) return;
   const cmds = pending.splice(0);
   lastSent = Date.now();
-  try { await api({ action: 'beat', lab: LAB, t: token, sid, cmds }, { timeoutMs: 30000 }); }
+  try { await api({ action: 'beat', lab: LAB, t: token, sid, cmds, auto: inputSignals() }, { timeoutMs: 30000 }); }
   catch { pending.unshift(...cmds); }
 }
 
@@ -223,8 +225,8 @@ function stepBody(s, locked) {
       const cmds = pending.splice(0);
       let r;
       try {
-        r = s.id === 'K' ? await api({ action: 'checkin', lab: LAB, t: token, sid, code: a.answer, cmds })
-          : await api({ action: 'check', lab: LAB, t: token, sid, step: s.id, answer: a.answer, extra: a.extra, cmds });
+        r = s.id === 'K' ? await api({ action: 'checkin', lab: LAB, t: token, sid, code: a.answer, cmds, auto: inputSignals() })
+          : await api({ action: 'check', lab: LAB, t: token, sid, step: s.id, answer: a.answer, extra: a.extra, cmds, auto: inputSignals() });
       } catch (e) { pending.unshift(...cmds); throw e; }
       if (s.id === 'K') { if (r.ok) S.checkin = true; }
       else if (r.state) { S = Object.assign(S, r.state); }
@@ -268,7 +270,7 @@ function section3() {
       el('li', {}, el('b', {}, 'RSA and ECDSA. '), 'Research and compare RSA and ECDSA. Explain the hard math problem each relies on, compare key sizes for similar security (for example RSA 3072 and a 256-bit curve), and recommend one for a new system with your reasons.'),
       el('li', {}, el('b', {}, 'Hashing and integrity. '), 'Explain why one added line produced a completely different SHA-256 hash. What does that let a defender prove, and why are MD5 and SHA-1 no longer trusted for it?'),
       el('li', {}, el('b', {}, 'Symmetric and public key. '), 'Compare the AES-256 passphrase encryption in checkpoint 8 with the key exchange in checkpoints 5 to 7. Which one solves the key distribution problem, and how do real systems such as TLS or PGP combine the two?')),
-    el('p', { class: 'fine' }, 'Your PDF report needs: the completion code on page 1, terminal screenshots for each checkpoint in Sections 1 and 2, and your Section 3 answers. Disclose any AI tool use as the syllabus requires. Upload it to the Lab 02 assignment in Canvas.'));
+    el('p', { class: 'fine' }, 'Your PDF report: put the completion code on page 1, then write one continuous narrative with a short introduction, each checkpoint with its screenshot beneath the paragraph that describes it, your Section 3 answers, and a personal conclusion about what you learned. No section headings or appendices. If any tool touched your writing, disclose it in both your report and your Canvas submission comment. Upload it to the Lab 01 assignment in Canvas.'));
 }
 
 // ------------------------------------------------------------------------------------- terminal
